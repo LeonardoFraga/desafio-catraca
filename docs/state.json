@@ -29,7 +29,7 @@
       "name": "API de parceiros",
       "wave": 4,
       "folder": "docs/features/F04-api-parceiros/",
-      "status": "pending",
+      "status": "in_progress",
       "latestReport": null
     },
     {
@@ -37,7 +37,7 @@
       "name": "Cancelamento",
       "wave": 4,
       "folder": "docs/features/F05-cancelamento/",
-      "status": "pending",
+      "status": "in_progress",
       "latestReport": null
     },
     {

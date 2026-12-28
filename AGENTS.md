@@ -67,7 +67,7 @@ As pastas de código surgem com as features.
 - O orquestrador é o agente que coordena as features, faz os merges e atualiza o estado.
 - O esquema do banco nasce completo na F01. As features paralelas, F04 e F05, não criam migração.
 - Exceção prevista: F02, F03 e F06 podem registrar as próprias rotas em `src/app.ts` e ligar os próprios módulos às páginas de `src/events/`. Só a ligação, nada além dela. Fazem parte da ligação: a F02 apagar `src/web/provisional.ts`, a F03 incluir "Meus ingressos" no menu e a F06 trocar o resumo de vagas da gestão pelo painel.
-- Exceção prevista: a F03 deixa encaixes vazios e já registrados em `src/partner/` e `src/cancellation/`. F04 e F05 os preenchem sem tocar em arquivo comum.
+- Exceção prevista: a F03 deixa encaixes vazios e já registrados em `src/partner/` e `src/cancellation/`. F04 e F05 os preenchem sem tocar em arquivo comum. Única ressalva: a F04 pode ajustar em `src/app.ts` a resposta a endereço malformado sob `/api/partner`, para que a chave seja verificada antes.
 
 ## Processo por feature
 
