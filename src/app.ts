@@ -5,7 +5,9 @@ import type pg from 'pg'
 import { migrate } from '../db/migrate.ts'
 import { createPool } from '../db/pool.ts'
 import { seed } from '../db/seed.ts'
-import type { User } from './auth/guards.ts'
+import { rejectForeignOrigin, type User } from './auth/guards.ts'
+import { authRoutes } from './auth/routes.ts'
+import { loadUser } from './auth/session.ts'
 import type { Config } from './config.ts'
 import { type NavLink, sendBadRequest, sendError, sendNotFound } from './web/pages.ts'
 import { provisionalRoutes } from './web/provisional.ts'
@@ -35,6 +37,8 @@ async function setupWeb(web: FastifyInstance): Promise<void> {
   web.decorateRequest('user', null)
   await web.register(cookie)
   await web.register(formbody)
+  web.addHook('onRequest', rejectForeignOrigin)
+  web.addHook('onRequest', loadUser)
   web.setNotFoundHandler((_request, reply) => sendNotFound(reply))
   web.setErrorHandler<FastifyError>((error, request, reply) => {
     const status = error.code === INVALID_TEXT_FOR_DATABASE ? 400 : (error.statusCode ?? 500)
@@ -63,6 +67,7 @@ export async function buildApp(
 
   app.register(async (web) => {
     await setupWeb(web)
+    web.register(authRoutes)
     web.register(provisionalRoutes)
   })
 
