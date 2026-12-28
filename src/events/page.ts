@@ -1,4 +1,5 @@
 import type { FastifyReply } from 'fastify'
+import { cancellationSection } from '../cancellation/section.ts'
 import { html, type Html } from '../web/html.ts'
 import { sendNotFound, sendPage } from '../web/pages.ts'
 import { type Event, type EventStatus, findEventWithSeats } from './events.ts'
@@ -45,6 +46,7 @@ export async function sendEventPage(
 <dt>Vagas disponíveis</dt><dd>${event.availableSeats}</dd>
 </dl>
 ${event.status === 'draft' && publishForm(event.id)}
+${cancellationSection(event)}
 ${event.status !== 'cancelled' && editSection(event, options.typed)}`,
   })
 }

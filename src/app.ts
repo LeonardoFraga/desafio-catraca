@@ -14,9 +14,11 @@ import { seed } from '../db/seed.ts'
 import { rejectForeignOrigin, type User } from './auth/guards.ts'
 import { authRoutes } from './auth/routes.ts'
 import { loadUser } from './auth/session.ts'
+import { cancellationRoutes } from './cancellation/routes.ts'
 import type { Config } from './config.ts'
 import { eventRoutes } from './events/routes.ts'
 import { gatewayWorker } from './gateway/worker.ts'
+import { partnerRoutes } from './partner/routes.ts'
 import { purchaseRoutes } from './purchases/routes.ts'
 import { type NavLink, sendBadRequest, sendError, sendNotFound } from './web/pages.ts'
 
@@ -89,7 +91,9 @@ export async function buildApp(
     web.register(authRoutes)
     web.register(eventRoutes)
     web.register(purchaseRoutes)
+    web.register(cancellationRoutes)
   })
+  app.register(partnerRoutes, { prefix: '/api/partner' })
   app.register(gatewayWorker)
 
   return app
