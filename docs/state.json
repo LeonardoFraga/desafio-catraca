@@ -45,8 +45,8 @@
       "name": "Check-in e painel",
       "wave": 5,
       "folder": "docs/features/F06-checkin-e-painel/",
-      "status": "in_progress",
-      "latestReport": null
+      "status": "done",
+      "latestReport": "docs/features/F06-checkin-e-painel/reports/r1.md"
     }
   ]
 }
