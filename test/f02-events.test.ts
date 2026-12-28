@@ -60,6 +60,11 @@ function summaryOf(body: string) {
   return Object.fromEntries([...pairs].map(([, label, value]) => [label, value]))
 }
 
+async function storefrontItem(id: string) {
+  const { body } = await open('/')
+  return new RegExp(`<li id="${id}">([^]*?)</li>`).exec(body)?.[1]
+}
+
 async function stored(id: string) {
   const { rows } = await t.db.query('SELECT * FROM events WHERE id = $1', [id])
   return rows[0]
@@ -89,6 +94,10 @@ async function addTickets(eventId: string, ...statuses: string[]) {
     )
   }
 }
+
+test('a vitrine sem eventos diz que não há nada à venda', async () => {
+  assert.match((await open('/')).body, /<p>Nenhum evento à venda\.<\/p>/)
+})
 
 test('F02-AC7: só pendentes e confirmados ocupam vaga, e cancelado tem zero', async () => {
   const id = await newEvent({ capacity: 10, status: 'published' })
@@ -213,6 +222,7 @@ test('F02-AC9 e X01: participante e visitante são recusados sem dado nem efeito
     for (const [cookie, status] of [[participant, 403], ['', 303]] as const) {
       for (const response of [
         await open(event, cookie),
+        await send(`${event}/publicar`, cookie),
       ]) {
         assert.equal(response.statusCode, status)
         assert.doesNotMatch(response.body, /Reservado|100,00/)
@@ -228,4 +238,65 @@ test('F02-AC9 e X01: participante e visitante são recusados sem dado nem efeito
   assert.deepEqual(await stored(id), before)
   const { rows } = await t.db.query("SELECT id FROM events WHERE name = 'Invadido'")
   assert.deepEqual(rows, [])
+})
+
+test('F02-AC4 e AC5: o evento só entra na vitrine depois de publicado', async () => {
+  const id = await newEvent({ name: 'Na vitrine' })
+  assert.equal(await storefrontItem(id), undefined)
+  assert.match((await open(manage(id), organizerA)).body, /Publicar evento/)
+
+  for (let click = 0; click < 2; click++) {
+    const response = await send(`${manage(id)}/publicar`, organizerA)
+    assert.equal(response.statusCode, 303)
+    assert.equal(response.headers.location, manage(id))
+    assert.equal((await stored(id)).status, 'published')
+  }
+
+  const item = (await storefrontItem(id)) ?? ''
+  assert.match(item, /<h2>Na vitrine<\/h2>/)
+  assert.deepEqual(summaryOf(item), {
+    Início: '10/06/2035, 21:00',
+    Local: 'Bar do Zé',
+    Preço: 'R$ 100,00',
+    'Vagas disponíveis': '5',
+  })
+  const page = await open(manage(id), organizerA)
+  assert.equal(summaryOf(page.body).Situação, 'Publicado')
+  assert.doesNotMatch(page.body, /Publicar evento/)
+})
+
+test('rascunho com data vencida pode ser publicado e aparece na vitrine', async () => {
+  const id = await newEvent()
+  await t.db.query("UPDATE events SET starts_at = '2020-01-01' WHERE id = $1", [id])
+  assert.equal((await send(`${manage(id)}/publicar`, organizerA)).statusCode, 303)
+  assert.ok(await storefrontItem(id))
+})
+
+test('evento sem vaga continua na vitrine com zero vagas', async () => {
+  const id = await newEvent({ capacity: 2, status: 'published' })
+  await addTickets(id, 'pending', 'confirmed')
+  assert.equal(summaryOf((await storefrontItem(id)) ?? '')['Vagas disponíveis'], '0')
+})
+
+test('a vitrine segue a ordem do início e depois do id', async () => {
+  const ids = await Promise.all([1, 2, 3].map(() => newEvent({ status: 'published' })))
+  await t.db.query("UPDATE events SET starts_at = '2034-01-01' WHERE id = $1", [ids[2]])
+  const shown = [...(await open('/')).body.matchAll(/<li id="(evt_\w+)">/g)].map(([, id]) => id)
+  assert.deepEqual(
+    shown.filter((id) => ids.includes(id as string)),
+    [ids[2], ...ids.slice(0, 2).sort()],
+  )
+})
+
+test('evento cancelado sai da vitrine e não volta a ser publicado', async () => {
+  const id = await newEvent({ status: 'cancelled' })
+  assert.equal(await storefrontItem(id), undefined)
+
+  const response = await send(`${manage(id)}/publicar`, organizerA)
+  assert.equal(response.statusCode, 409)
+  assert.equal(alertOf(response.body), 'Este evento foi cancelado e não pode ser publicado.')
+  assert.equal((await stored(id)).status, 'cancelled')
+  assert.equal(summaryOf(response.body).Situação, 'Cancelado')
+  assert.equal(summaryOf(response.body)['Vagas disponíveis'], '0')
+  assert.doesNotMatch(response.body, /Publicar evento/)
 })

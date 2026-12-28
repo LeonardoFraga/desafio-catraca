@@ -3,10 +3,11 @@ import { currentUser, requireRole } from '../auth/guards.ts'
 import { html } from '../web/html.ts'
 import { sendPage } from '../web/pages.ts'
 import { currentEvent, requireEventOwner } from './access.ts'
-import { createEvent, listOwnEvents } from './events.ts'
+import { createEvent, listOwnEvents, publishEvent } from './events.ts'
 import { alertMessage, eventForm, parseEvent, readEventForm, type TypedEvent } from './form.ts'
 import { formatDateTime } from './format.ts'
 import { eventUrl, sendEventPage, statusLabels } from './page.ts'
+import { sendStorefront } from './storefront.ts'
 
 const NEW_EVENT = '/organizador/eventos/novo'
 
@@ -20,9 +21,7 @@ ${eventForm(NEW_EVENT, 'Criar evento', rejected?.typed)}`,
 }
 
 export async function eventRoutes(app: FastifyInstance): Promise<void> {
-  app.get('/', async (_request, reply) =>
-    sendPage(reply, { title: 'Eventos', body: html`<p>Nenhum evento à venda.</p>` }),
-  )
+  app.get('/', (_request, reply) => sendStorefront(reply))
 
   app.get('/organizador', { onRequest: requireRole('organizer') }, async (request, reply) => {
     const events = await listOwnEvents(app.db, currentUser(request).id)
@@ -59,5 +58,16 @@ ${events.length > 0 ? table : html`<p>Você ainda não tem eventos.</p>`}`,
 
   app.get('/organizador/eventos/:eventId', { onRequest: requireEventOwner }, (request, reply) =>
     sendEventPage(reply, currentEvent(request).id),
+  )
+
+  app.post(
+    '/organizador/eventos/:eventId/publicar',
+    { onRequest: requireEventOwner },
+    async (request, reply) => {
+      const { id } = currentEvent(request)
+      const refusal = await publishEvent(app.db, id)
+      if (refusal) return sendEventPage(reply, id, { status: 409, notice: alertMessage(refusal) })
+      return reply.redirect(eventUrl(id), 303)
+    },
   )
 }

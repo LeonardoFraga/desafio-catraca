@@ -14,6 +14,10 @@ export function eventUrl(eventId: string): string {
   return `/organizador/eventos/${eventId}`
 }
 
+function publishForm(eventId: string): Html {
+  return html`<form method="post" action="${eventUrl(eventId)}/publicar"><button>Publicar evento</button></form>`
+}
+
 export async function sendEventPage(
   reply: FastifyReply,
   eventId: string,
@@ -33,6 +37,7 @@ export async function sendEventPage(
 <dt>Lotação</dt><dd>${event.capacity}</dd>
 <dt>Preço</dt><dd>${formatReais(event.priceCents)}</dd>
 <dt>Vagas disponíveis</dt><dd>${event.availableSeats}</dd>
-</dl>`,
+</dl>
+${event.status === 'draft' && publishForm(event.id)}`,
   })
 }

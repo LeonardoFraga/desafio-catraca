@@ -98,3 +98,15 @@ export async function createEvent(db: Db, organizerId: number, input: EventInput
   )
   return id
 }
+
+// devolve o motivo da recusa, ou null se publicou
+export function publishEvent(pool: pg.Pool, eventId: string): Promise<string | null> {
+  return withTransaction(pool, async (tx) => {
+    const event = await lockEvent(tx, eventId)
+    if (event?.status === 'cancelled') {
+      return 'Este evento foi cancelado e não pode ser publicado.'
+    }
+    await tx.query("UPDATE events SET status = 'published' WHERE id = $1", [eventId])
+    return null
+  })
+}
