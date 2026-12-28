@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { after, before, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { withTransaction } from '../db/pool.ts'
 import {
   availableSeats,
@@ -395,4 +396,107 @@ test('evento cancelado não mostra formulário e recusa edição', async () => {
   assert.equal(alertOf(response.body), 'Este evento foi cancelado e não pode mais ser editado.')
   assert.doesNotMatch(response.body, /Salvar alterações/)
   assert.deepEqual(await stored(id), original)
+})
+
+async function waitForLock() {
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const { rows } = await t.db.query(
+      `SELECT 1 FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+    )
+    if (rows.length > 0) return
+    await sleep(25)
+  }
+  assert.fail('a requisição não esperou pela trava')
+}
+
+async function sendWhileLocked(id: string, url: string, fields: object, change: string) {
+  const { pending } = await withTransaction(t.db, async (tx) => {
+    await tx.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [id])
+    await tx.query(change, [id])
+    const pending = fetch(t.url + url, {
+      method: 'POST',
+      redirect: 'manual',
+      headers: { cookie: organizerA },
+      body: new URLSearchParams({ ...fields }),
+    })
+    await waitForLock()
+    return { pending }
+  })
+  const response = await pending
+  return { status: response.status, alert: alertOf(await response.text()) }
+}
+
+test('corrida: ingresso que entra durante a espera conta na redução da lotação', async () => {
+  const id = await newEvent({ status: 'published' })
+  await addTickets(id, 'pending')
+  const original = await stored(id)
+  const response = await sendWhileLocked(
+    id,
+    manage(id),
+    { ...valid, capacity: '1', price: '1,00' },
+    `INSERT INTO tickets (id, code, event_id, buyer_email, price_cents)
+     VALUES ('tkt_corrida', 'CORRIDA1', $1, 'x@example.com', 10000)`,
+  )
+  assert.deepEqual(response, {
+    status: 409,
+    alert: 'A lotação não pode ficar abaixo das vagas ocupadas (2).',
+  })
+  assert.deepEqual(await stored(id), original)
+})
+
+test('corrida: evento cancelado durante a espera não é editado', async () => {
+  const id = await newEvent({ status: 'published' })
+  const original = await stored(id)
+  const response = await sendWhileLocked(
+    id,
+    manage(id),
+    { ...valid, name: 'Tarde demais', price: '1,00' },
+    "UPDATE events SET status = 'cancelled' WHERE id = $1",
+  )
+  assert.deepEqual(response, {
+    status: 409,
+    alert: 'Este evento foi cancelado e não pode mais ser editado.',
+  })
+  assert.deepEqual(await stored(id), { ...original, status: 'cancelled' })
+})
+
+test('corrida: evento cancelado durante a espera não é publicado', async () => {
+  const id = await newEvent()
+  const response = await sendWhileLocked(
+    id,
+    `${manage(id)}/publicar`,
+    {},
+    "UPDATE events SET status = 'cancelled' WHERE id = $1",
+  )
+  assert.deepEqual(response, {
+    status: 409,
+    alert: 'Este evento foi cancelado e não pode ser publicado.',
+  })
+  assert.equal((await stored(id)).status, 'cancelled')
+})
+
+test('corrida: edições simultâneas são aplicadas inteiras, uma por vez', async () => {
+  const id = await newEvent({ status: 'published' })
+  const responses = await Promise.all(
+    Array.from({ length: 20 }, (_, index) => {
+      const n = index + 10
+      return send(manage(id), organizerA, {
+        name: `Edição ${n}`,
+        startsAt: `2035-06-10T21:${n}`,
+        venue: `Local ${n}`,
+        capacity: String(n),
+        price: `${n},00`,
+      })
+    }),
+  )
+  assert.deepEqual(new Set(responses.map((response) => response.statusCode)), new Set([303]))
+
+  const final = await stored(id)
+  const n = final.capacity
+  assert.ok(n >= 10 && n < 30)
+  assert.deepEqual(
+    [final.name, final.starts_at.toISOString(), final.venue, final.price_cents],
+    [`Edição ${n}`, `2035-06-11T00:${n}:00.000Z`, `Local ${n}`, n * 100],
+  )
 })
