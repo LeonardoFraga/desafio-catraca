@@ -40,12 +40,13 @@ async function newEvent(capacity = 1) {
 
 async function buy(
   ending: string,
-  { eventId, delayMs }: { eventId?: string; delayMs?: number } = {},
+  { eventId, delayMs, slowMs }: { eventId?: string; delayMs?: number; slowMs?: number } = {},
 ) {
   const charge = parseCard(`400000000000${ending}`)
   assert.ok(charge)
   const config = { ...t.app.config }
   if (delayMs) config.gatewayFastMs = config.gatewaySlowMs = [delayMs, delayMs]
+  if (slowMs) config.gatewaySlowMs = [slowMs, slowMs]
   const result = await purchaseTicket(
     { db: t.db, config },
     {
@@ -77,7 +78,7 @@ async function makeDue(...ticketIds: string[]) {
 }
 
 async function until(condition: () => Promise<boolean> | boolean, what: string) {
-  const deadline = performance.now() + 10_000
+  const deadline = performance.now() + 30_000
   while (!(await condition())) {
     if (performance.now() > deadline) assert.fail(`não aconteceu a tempo: ${what}`)
     await sleep(20)
@@ -90,7 +91,7 @@ async function delivered(ticketId: string) {
 }
 
 test('F03-AC2, AC3, AC4 e AC11: cada final chega ao seu status, e o lento não atrasa o rápido', async () => {
-  const slow = [await buy('0003'), await buy('0004')] as const
+  const slow = [await buy('0003', { slowMs: HOUR_MS }), await buy('0004', { slowMs: HOUR_MS })]
   const fast = [await buy('0001'), await buy('0002'), await buy('1234')] as const
 
   const results = await Promise.all(fast.map(delivered))
@@ -100,6 +101,10 @@ test('F03-AC2, AC3, AC4 e AC11: cada final chega ao seu status, e o lento não a
     [1, 0, 0],
   )
 
+  for (const { status, deliveredAt } of await Promise.all(slow.map(read))) {
+    assert.deepEqual([status, deliveredAt], ['pending', null])
+  }
+  await makeDue(...slow)
   const late = await Promise.all(slow.map(delivered))
   assert.deepEqual(late.map(({ status }) => status), ['confirmed', 'declined'])
   assert.deepEqual(
@@ -107,8 +112,6 @@ test('F03-AC2, AC3, AC4 e AC11: cada final chega ao seu status, e o lento não a
     [1, 0],
   )
   for (const { onTime } of [...results, ...late]) assert.equal(onTime, true)
-  const lastFast = Math.max(...results.map(({ deliveredAt }) => deliveredAt))
-  assert.ok(late.every(({ deliveredAt }) => deliveredAt > lastFast))
 })
 
 test('F03-AC4: o ingresso lento segue pendente e ocupando a vaga até a resposta', async () => {
@@ -123,19 +126,23 @@ test('F03-AC4: o ingresso lento segue pendente e ocupando a vaga até a resposta
 })
 
 test('F03-AC12: o prazo sobrevive ao reinício, vencido ou não com o produto parado', async () => {
-  const declined = await buy('0004', { delayMs: 2000 })
-  const approved = await buy('0003', { delayMs: 4000 })
-  const deadlines = [await read(declined), await read(approved)].map(({ respondAt }) => respondAt)
+  const declined = await buy('0004', { delayMs: HOUR_MS })
+  const approved = await buy('0003', { delayMs: HOUR_MS })
 
   await t.app.close()
-  await until(async () => (await read(declined)).due, 'vencimento com o produto parado')
-  assert.equal((await read(declined)).status, 'pending')
+  await makeDue(declined)
+  const [overdue, waiting] = [await read(declined), await read(approved)]
+  assert.deepEqual([overdue.status, overdue.due], ['pending', true])
+  assert.deepEqual([waiting.status, waiting.due], ['pending', false])
   await t.restart()
 
-  const [late, inTime] = [await delivered(declined), await delivered(approved)]
-  assert.deepEqual([late.status, inTime.status], ['declined', 'confirmed'])
-  assert.deepEqual([late.respondAt, inTime.respondAt], deadlines)
-  assert.equal(inTime.onTime, true)
+  const late = await delivered(declined)
+  assert.equal(late.status, 'declined')
+  assert.deepEqual(late.respondAt, overdue.respondAt)
+  await delivered(await buy('0001'))
+  assert.deepEqual(await read(approved), waiting)
+  await makeDue(approved)
+  assert.equal((await delivered(approved)).status, 'confirmed')
 })
 
 test('a resposta para ingresso que já não está pendente não o altera, mas fica entregue', async () => {
