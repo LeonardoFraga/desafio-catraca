@@ -58,7 +58,7 @@ test('o menu mostra só o que serve a cada perfil, inclusive na página de erro'
   }
   for (const url of ['/', '/nao-existe']) {
     assert.deepEqual(labels((await open(url)).body), ['Eventos', 'Entrar', 'Criar conta'])
-    assert.deepEqual(labels((await open(url, participant)).body), ['Eventos', 'Minha conta', 'Sair'])
+    assert.deepEqual(labels((await open(url, participant)).body), ['Eventos', 'Meus ingressos', 'Minha conta', 'Sair'])
     assert.deepEqual(labels((await open(url, organizer)).body), [
       'Eventos',
       'Área do organizador',

@@ -1,4 +1,5 @@
 import type { FastifyReply } from 'fastify'
+import { purchaseSection } from '../purchases/section.ts'
 import { html } from '../web/html.ts'
 import { sendPage } from '../web/pages.ts'
 import { listEventsOnSale } from './events.ts'
@@ -15,6 +16,7 @@ export async function sendStorefront(reply: FastifyReply): Promise<FastifyReply>
 <dt>Preço</dt><dd>${formatReais(event.priceCents)}</dd>
 <dt>Vagas disponíveis</dt><dd>${event.availableSeats}</dd>
 </dl>
+${purchaseSection(event, reply.request.user)}
 </li>
 `,
   )
