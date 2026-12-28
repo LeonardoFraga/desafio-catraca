@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
-import { newId } from '../db/pool.ts'
+import { newId, withTransaction } from '../db/pool.ts'
 import { checkIn, parseCode } from '../src/checkin/checkin.ts'
 import { createEvent } from '../src/events/events.ts'
+import { deliverCharge } from '../src/gateway/charges.ts'
 import { generateCode } from '../src/purchases/purchase.ts'
 import { startTestApp, type TestApp } from './helpers.ts'
 
@@ -456,4 +457,81 @@ test('F06-AC5, AC10, X12 e X13: o cancelamento vale para check-in, painel e API'
   await answerFromGateway(eventId)
   await check()
   assert.deepEqual(await snapshot(eventId), before)
+})
+
+async function sendOverHttp(url: string, fields: Record<string, string> = {}) {
+  const response = await fetch(`${t.url}${url}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: organizer },
+    body: new URLSearchParams(fields),
+  })
+  assert.equal(response.status, 303)
+  return new URL(String(response.headers.get('location')), t.url).searchParams.get('checkin')
+}
+
+const checking = (eventId: string, code: string) => () =>
+  sendOverHttp(`${manage(eventId)}/check-in`, { code })
+const cancelling = (eventId: string) => () => sendOverHttp(`${manage(eventId)}/cancelar`)
+
+function waitForLocks(waiting: number) {
+  return until(async () => {
+    const { rows } = await t.db.query(
+      `SELECT 1 FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+    )
+    return rows.length >= waiting
+  }, `${waiting} conexões esperando a trava`)
+}
+
+async function inOrder<T>(eventId: string, operations: (() => Promise<T>)[]): Promise<T[]> {
+  const { pending } = await withTransaction(t.db, async (tx) => {
+    await tx.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [eventId])
+    const pending: Promise<T>[] = []
+    for (const operation of operations) {
+      pending.push(operation())
+      await waitForLocks(pending.length)
+    }
+    return { pending }
+  })
+  return Promise.all(pending)
+}
+
+test('corrida: o mesmo código várias vezes ao mesmo tempo, uma só entrada liberada', async () => {
+  const eventId = await newEvent()
+  const code = await addTicket(eventId)
+  const answers = await inOrder(eventId, Array(5).fill(checking(eventId, code)))
+  assert.deepEqual(answers.sort(), ['entrada-liberada', ...Array(4).fill('ja-utilizado')])
+  assert.deepEqual(await panelOf(eventId), ['1', '0', '1', '19', 'R$ 100,00', '0'])
+})
+
+test('corrida: check-in e cancelamento, nas duas ordens', async () => {
+  for (const cancelsFirst of [false, true]) {
+    const eventId = await newEvent()
+    const code = await addTicket(eventId)
+    const checkin = checking(eventId, code)
+    const cancel = cancelling(eventId)
+    const answers = await inOrder(eventId, cancelsFirst ? [cancel, checkin] : [checkin, cancel])
+    assert.deepEqual(answers, cancelsFirst ? [null, 'evento-cancelado'] : ['entrada-liberada', null])
+
+    const { event, tickets: [ticket] } = await snapshot(eventId)
+    assert.deepEqual([event.status, ticket.status], ['cancelled', 'refunded'])
+    assert.equal(ticket.checked_in_at !== null, !cancelsFirst)
+    assert.equal(await checkin(), 'evento-cancelado')
+  }
+})
+
+test('corrida: check-in e aprovação do gateway, nas duas ordens', async () => {
+  for (const approvesFirst of [false, true]) {
+    const eventId = await newEvent()
+    const { ticketId, code } = (await sell(eventId)).body
+    const checkin = checking(eventId, code)
+    const approve = async () => {
+      await deliverCharge(t.db, { ticketId, eventId, outcome: 'approved' })
+      return null
+    }
+    const answers = await inOrder(eventId, approvesFirst ? [approve, checkin] : [checkin, approve])
+    assert.deepEqual(answers, approvesFirst ? [null, 'entrada-liberada'] : ['nao-confirmado', null])
+    assert.deepEqual(await ticketState({ ticketId }), ['confirmed', approvesFirst])
+  }
 })
