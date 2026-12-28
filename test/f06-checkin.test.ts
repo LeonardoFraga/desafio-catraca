@@ -6,13 +6,14 @@ import { checkIn, parseCode } from '../src/checkin/checkin.ts'
 import { createEvent } from '../src/events/events.ts'
 import { deliverCharge } from '../src/gateway/charges.ts'
 import { generateCode } from '../src/purchases/purchase.ts'
+import { ticketStatusLabels } from '../src/purchases/tickets.ts'
 import { startTestApp, type TestApp } from './helpers.ts'
 
 const KEY = 'chave-dos-testes'
 const APPROVED = '4000000000000001'
 const DECLINED = '4000000000000002'
 const HOUR_MS = 3_600_000
-const STATUSES = ['pending', 'confirmed', 'declined', 'cancelled', 'refunded']
+const STATUSES = Object.keys(ticketStatusLabels)
 
 let t: TestApp
 let organizerId: number
@@ -55,6 +56,15 @@ async function addTicket(eventId: string, status = 'confirmed', checkedInAt: Dat
     [newId('tkt'), code, eventId, status, checkedInAt],
   )
   return code
+}
+
+// de cada status, um que ainda não entrou e um que já entrou
+async function addOfEach(eventId: string, statuses: string[]) {
+  const codes: string[] = []
+  for (const status of statuses) {
+    codes.push(await addTicket(eventId, status), await addTicket(eventId, status, new Date()))
+  }
+  return codes
 }
 
 async function snapshot(eventId: string) {
@@ -146,10 +156,8 @@ test('F06-AC2: o mesmo código de novo dá Ingresso já utilizado', async () => 
 
 test('F06-AC3: ingresso que não está confirmado não entra, nem se já tinha entrado', async () => {
   const eventId = await newEvent()
-  const codes = []
-  for (const status of STATUSES.filter((status) => status !== 'confirmed')) {
-    codes.push(await addTicket(eventId, status), await addTicket(eventId, status, new Date()))
-  }
+  const unconfirmed = STATUSES.filter((status) => status !== 'confirmed')
+  const codes = await addOfEach(eventId, unconfirmed)
   const before = await snapshot(eventId)
   for (const code of codes) assert.equal(await checkIn(t.db, eventId, code), 'nao-confirmado')
   assert.deepEqual(await snapshot(eventId), before)
@@ -170,10 +178,7 @@ test('F06-AC4 e X07: código inexistente ou de outro evento não vale', async ()
 
 test('F06-AC5: em evento cancelado, todo ingresso do evento dá Evento cancelado', async () => {
   const eventId = await newEvent('cancelled')
-  const codes = []
-  for (const status of STATUSES) {
-    codes.push(await addTicket(eventId, status), await addTicket(eventId, status, new Date()))
-  }
+  const codes = await addOfEach(eventId, STATUSES)
   const before = await snapshot(eventId)
   for (const code of codes) assert.equal(await checkIn(t.db, eventId, code), 'evento-cancelado')
   assert.deepEqual(await snapshot(eventId), before)
@@ -250,7 +255,7 @@ test('recarregar a resposta não repete o check-in nem troca a mensagem', async 
   const pages = []
   for (let time = 0; time < 3; time++) pages.push((await open(String(location))).body)
   assert.match(noticeOf(pages[0] ?? '') ?? '', /Entrada liberada/)
-  assert.deepEqual(new Set(pages).size, 1)
+  assert.equal(new Set(pages).size, 1)
   assert.deepEqual(await snapshot(eventId), before)
 })
 
@@ -484,10 +489,10 @@ function waitForLocks(waiting: number) {
   }, `${waiting} conexões esperando a trava`)
 }
 
-async function inOrder<T>(eventId: string, operations: (() => Promise<T>)[]): Promise<T[]> {
+async function inOrder(eventId: string, operations: (() => Promise<unknown>)[]) {
   const { pending } = await withTransaction(t.db, async (tx) => {
     await tx.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [eventId])
-    const pending: Promise<T>[] = []
+    const pending: Promise<unknown>[] = []
     for (const operation of operations) {
       pending.push(operation())
       await waitForLocks(pending.length)
@@ -526,12 +531,9 @@ test('corrida: check-in e aprovação do gateway, nas duas ordens', async () => 
     const eventId = await newEvent()
     const { ticketId, code } = (await sell(eventId)).body
     const checkin = checking(eventId, code)
-    const approve = async () => {
-      await deliverCharge(t.db, { ticketId, eventId, outcome: 'approved' })
-      return null
-    }
+    const approve = () => deliverCharge(t.db, { ticketId, eventId, outcome: 'approved' })
     const answers = await inOrder(eventId, approvesFirst ? [approve, checkin] : [checkin, approve])
-    assert.deepEqual(answers, approvesFirst ? [null, 'entrada-liberada'] : ['nao-confirmado', null])
+    assert.deepEqual(answers, approvesFirst ? [undefined, 'entrada-liberada'] : ['nao-confirmado', undefined])
     assert.deepEqual(await ticketState({ ticketId }), ['confirmed', approvesFirst])
   }
 })
