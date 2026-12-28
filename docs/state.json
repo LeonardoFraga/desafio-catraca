@@ -37,8 +37,8 @@
       "name": "Cancelamento",
       "wave": 4,
       "folder": "docs/features/F05-cancelamento/",
-      "status": "in_progress",
-      "latestReport": null
+      "status": "done",
+      "latestReport": "docs/features/F05-cancelamento/reports/r1.md"
     },
     {
       "id": "F06",
