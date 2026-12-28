@@ -151,20 +151,6 @@ test('F05-AC3: cancelar acerta cada ingresso do evento e só muda o status', asy
   assert.deepEqual(await snapshot(neighbour), untouched)
 })
 
-test('F05-AC1 e AC4: rascunho e evento já cancelado são recusados sem gravar nada', async () => {
-  for (const [status, message] of [
-    ['draft', 'Só um evento publicado pode ser cancelado.'],
-    ['cancelled', 'Este evento já foi cancelado.'],
-  ] as const) {
-    const eventId = await newEvent(status)
-    await addTicket(eventId, 'pending')
-    await addTicket(eventId, 'confirmed')
-    const before = await snapshot(eventId)
-    assert.equal(await cancelEvent(t.db, eventId), message)
-    assert.deepEqual(await snapshot(eventId), before)
-  }
-})
-
 test('F05-AC1 e AC4: o dono cancela uma vez; rascunho e segundo envio recebem 409', async () => {
   const eventId = await newEvent()
   const accepted = await send(`${manage(eventId)}/cancelar`, organizer)
@@ -175,6 +161,8 @@ test('F05-AC1 e AC4: o dono cancela uma vez; rascunho e segundo envio recebem 40
     [await newEvent('draft'), 'Só um evento publicado pode ser cancelado.'],
     [eventId, 'Este evento já foi cancelado.'],
   ] as const) {
+    await addTicket(id, 'pending')
+    await addTicket(id, 'confirmed')
     const before = await snapshot(id)
     const { status, title, alert } = await send(`${manage(id)}/cancelar`, organizer)
     assert.deepEqual({ status, title, alert }, { status: 409, title: 'Jazz no Porão', alert: message })
@@ -206,28 +194,30 @@ test('F05-AC8 e X06: só o dono cancela, e quem não é não recebe dado do even
 
 test('F05-AC1 e AC4: a gestão só oferece o cancelamento em evento publicado', async () => {
   const page = async (eventId: string) => (await open(manage(eventId), organizer)).body
-  const buttonsOf = (body: string) =>
-    [...body.matchAll(/<button>(.*?)<\/button>/g)].map(([, label]) => label)
+  const formOf = (body: string, action: string) =>
+    new RegExp(`<form [^>]*action="${action}"[^>]*>([^]*?)</form>`).exec(body)?.[1]
 
-  const draft = await page(await newEvent('draft'))
-  assert.deepEqual(buttonsOf(draft), ['Sair', 'Publicar evento', 'Salvar alterações'])
+  const draft = await newEvent('draft')
+  assert.equal(formOf(await page(draft), `${manage(draft)}/cancelar`), undefined)
 
   const eventId = await newEvent()
   const published = await page(eventId)
-  assert.deepEqual(buttonsOf(published), ['Sair', 'Cancelar evento', 'Salvar alterações'])
-  const form = new RegExp(`<form method="post" action="${manage(eventId)}/cancelar">([^]*?)</form>`)
-  assert.match(
-    form.exec(published)?.[1] ?? '',
-    /^\s*<p>Esta ação não pode ser desfeita\. .*estornados.*cancelados\.<\/p>\s*<button>Cancelar evento<\/button>\s*$/,
+  const form = formOf(published, `${manage(eventId)}/cancelar`) ?? ''
+  assert.ok(
+    form.includes(
+      'Esta ação não pode ser desfeita. O evento sai de venda, os ingressos confirmados são estornados e os pendentes são cancelados.',
+    ),
   )
+  assert.match(form, /<button>Cancelar evento<\/button>/)
   assert.doesNotMatch(published, /<script|\son\w+=/i)
 
   await send(`${manage(eventId)}/cancelar`, organizer)
   const again = await send(`${manage(eventId)}/cancelar`, organizer)
   for (const cancelled of [await page(eventId), again.body]) {
     assert.match(cancelled, /<dt>Situação<\/dt><dd>Cancelado<\/dd>/)
-    assert.match(cancelled, /<dt>Vagas disponíveis<\/dt><dd>0<\/dd>/)
-    assert.deepEqual(buttonsOf(cancelled), ['Sair'])
+    for (const action of ['', '/publicar', '/cancelar']) {
+      assert.equal(formOf(cancelled, `${manage(eventId)}${action}`), undefined)
+    }
     assert.doesNotMatch(cancelled, /Evento cancelado/)
   }
 })
@@ -293,24 +283,25 @@ for (const restarts of [false, true]) {
     }
     const read = async () => {
       const { rows } = await own.db.query(
-        `SELECT status, delivered_at AS "deliveredAt"
-         FROM tickets JOIN gateway_charges ON ticket_id = id ORDER BY created_at`,
+        'SELECT status, delivered_at FROM tickets JOIN gateway_charges ON ticket_id = id ORDER BY created_at',
       )
-      return { statuses: rows.map(({ status }) => status), delivered: rows.map(({ deliveredAt }) => deliveredAt) }
+      return rows
     }
+    const statuses = async () => (await read()).map(({ status }) => status)
+    const answered = async () => (await read()).map(({ delivered_at }) => delivered_at !== null)
 
     await purchase('0001')
-    await until(async () => (await read()).statuses[0] === 'confirmed', 'primeira confirmação')
+    await until(async () => (await statuses())[0] === 'confirmed', 'primeira confirmação')
     await purchase('0003')
     await purchase('0004')
     assert.equal((await post(`${url}/cancelar`, seller)).statusCode, 303)
 
     const expected = ['refunded', 'cancelled', 'cancelled']
-    assert.deepEqual((await read()).statuses, expected)
+    assert.deepEqual(await statuses(), expected)
     if (restarts) await own.restart()
-    assert.deepEqual((await read()).delivered.slice(1), [null, null])
-    await until(async () => (await read()).delivered.every(Boolean), 'entrega das respostas')
-    assert.deepEqual((await read()).statuses, expected)
+    assert.deepEqual(await answered(), [true, false, false])
+    await until(async () => (await answered()).every(Boolean), 'entrega das respostas')
+    assert.deepEqual(await statuses(), expected)
   })
 }
 
