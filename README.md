@@ -18,8 +18,10 @@ A máquina precisa de Docker em execução (com Docker Compose v2.20 ou mais nov
 
 | O quê | Endereço |
 |---|---|
-| Produto | `http://localhost:4300` |
-| API de parceiros | `http://localhost:4300/api/partner` |
+| Produto (`$WEB`) | `http://localhost:4300` |
+| API de parceiros (`$API`) | `http://localhost:4300` |
+
+As rotas da API ficam sob `$API/api/partner`, por exemplo `$API/api/partner/events`.
 
 Para usar outra porta ou manter dois ambientes na mesma máquina, defina `WEB_PORT` e `COMPOSE_PROJECT_NAME`, com os mesmos valores ao subir e ao derrubar:
 
