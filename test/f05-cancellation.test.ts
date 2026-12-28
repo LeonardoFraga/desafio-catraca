@@ -7,14 +7,40 @@ import { startTestApp, type TestApp } from './helpers.ts'
 
 let t: TestApp
 let organizerId: number
+let organizer: string
+let otherOrganizer: string
+let participant: string
 
 before(async () => {
   t = await startTestApp({ gatewayFastMs: [600000, 600000], gatewaySlowMs: [600000, 600000] })
   const { rows } = await t.db.query("SELECT id FROM users WHERE email = 'org.a@catraca.test'")
   organizerId = rows[0].id
+  organizer = await t.login('org.a@catraca.test', 'organizador-a')
+  otherOrganizer = await t.login('org.b@catraca.test', 'organizador-b')
+  participant = await t.login('participante@catraca.test', 'participante-1')
 })
 
 after(() => t.close())
+
+const manage = (eventId: string) => `/organizador/eventos/${eventId}`
+
+function open(url: string, cookie = '') {
+  return t.app.inject({ url, headers: { cookie } })
+}
+
+async function send(url: string, cookie: string, headers: Record<string, string> = {}) {
+  const response = await t.app.inject({ method: 'POST', url, headers: { cookie, ...headers } })
+  const { statusCode, headers: { location }, body } = response
+  return { ...outcomeOf(statusCode, body), location, body }
+}
+
+function outcomeOf(status: number, body: string) {
+  return {
+    status,
+    title: /<h1>(.*)<\/h1>/.exec(body)?.[1],
+    alert: /<p role="alert">(.*)<\/p>/.exec(body)?.[1],
+  }
+}
 
 async function newEvent(status = 'published', name = 'Jazz no Porão') {
   const id = await createEvent(t.db, organizerId, {
@@ -97,4 +123,43 @@ test('F05-AC1 e AC4: rascunho e evento já cancelado são recusados sem gravar n
     assert.equal(await cancelEvent(t.db, eventId), message)
     assert.deepEqual(await snapshot(eventId), before)
   }
+})
+
+test('F05-AC1 e AC4: o dono cancela uma vez; rascunho e segundo envio recebem 409', async () => {
+  const eventId = await newEvent()
+  const accepted = await send(`${manage(eventId)}/cancelar`, organizer)
+  assert.deepEqual([accepted.status, accepted.location], [303, manage(eventId)])
+  assert.equal((await storedEvent(eventId)).status, 'cancelled')
+
+  for (const [id, message] of [
+    [await newEvent('draft'), 'Só um evento publicado pode ser cancelado.'],
+    [eventId, 'Este evento já foi cancelado.'],
+  ] as const) {
+    const before = await snapshot(id)
+    const { status, title, alert } = await send(`${manage(id)}/cancelar`, organizer)
+    assert.deepEqual({ status, title, alert }, { status: 409, title: 'Jazz no Porão', alert: message })
+    assert.deepEqual(await snapshot(id), before)
+  }
+})
+
+test('F05-AC8 e X06: só o dono cancela, e quem não é não recebe dado do evento', async () => {
+  const eventId = await newEvent()
+  await addTicket(eventId, 'confirmed')
+  const before = await snapshot(eventId)
+  const url = `${manage(eventId)}/cancelar`
+  const missing = await send(`${manage('evt_0000000000000000')}/cancelar`, otherOrganizer)
+
+  for (const [cookie, status, title, location] of [
+    [otherOrganizer, 404, 'Página não encontrada', undefined],
+    [participant, 403, 'Acesso negado', undefined],
+    ['', 303, undefined, '/entrar'],
+  ] as const) {
+    const refused = await send(url, cookie)
+    assert.deepEqual([refused.status, refused.title, refused.location], [status, title, location])
+    assert.doesNotMatch(refused.body, /Jazz no Porão/)
+  }
+  assert.deepEqual(await send(url, otherOrganizer), missing)
+  assert.equal((await send(url, organizer, { origin: 'http://malicioso.example' })).status, 403)
+  assert.equal((await open(url, organizer)).statusCode, 404)
+  assert.deepEqual(await snapshot(eventId), before)
 })
