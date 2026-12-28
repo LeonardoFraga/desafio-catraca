@@ -13,15 +13,15 @@
       "name": "Eventos e vitrine",
       "wave": 2,
       "folder": "docs/features/F02-eventos-e-vitrine/",
-      "status": "in_progress",
-      "latestReport": null
+      "status": "done",
+      "latestReport": "docs/features/F02-eventos-e-vitrine/reports/r1.md"
     },
     {
       "id": "F03",
       "name": "Compra e gateway",
       "wave": 3,
       "folder": "docs/features/F03-compra-e-gateway/",
-      "status": "pending",
+      "status": "in_progress",
       "latestReport": null
     },
     {
