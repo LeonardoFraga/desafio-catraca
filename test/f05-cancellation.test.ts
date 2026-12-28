@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
+import { randomInt } from 'node:crypto'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { withTransaction } from '../db/pool.ts'
 import { cancelEvent } from '../src/cancellation/cancel.ts'
 import { createEvent, findEventWithSeats } from '../src/events/events.ts'
 import { deliverCharge } from '../src/gateway/charges.ts'
@@ -304,12 +306,130 @@ for (const restarts of [false, true]) {
     assert.equal((await post(`${url}/cancelar`, seller)).statusCode, 303)
 
     const expected = ['refunded', 'cancelled', 'cancelled']
-    const cancelled = await read()
-    assert.deepEqual(cancelled.statuses, expected)
-    assert.deepEqual(cancelled.delivered.slice(1), [null, null])
-
+    assert.deepEqual((await read()).statuses, expected)
     if (restarts) await own.restart()
+    assert.deepEqual((await read()).delivered.slice(1), [null, null])
     await until(async () => (await read()).delivered.every(Boolean), 'entrega das respostas')
     assert.deepEqual((await read()).statuses, expected)
   })
 }
+
+async function sendOverHttp(url: string, cookie: string, fields: Record<string, string> = {}) {
+  const response = await fetch(`${t.url}${url}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie },
+    body: new URLSearchParams(fields),
+  })
+  return outcomeOf(response.status, await response.text())
+}
+
+const cancelling = (eventId: string) => () => sendOverHttp(`${manage(eventId)}/cancelar`, organizer)
+const editing = (eventId: string) => () => sendOverHttp(manage(eventId), organizer, edition)
+const buying = (eventId: string) => () =>
+  sendOverHttp(`/eventos/${eventId}/comprar`, participant, { cardNumber: '4000000000000001' })
+
+function waitForLocks(waiting: number) {
+  return until(async () => {
+    const { rows } = await t.db.query(
+      `SELECT 1 FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+    )
+    return rows.length >= waiting
+  }, `${waiting} conexões esperando a trava`)
+}
+
+async function inOrder<A, B>(eventId: string, first: () => Promise<A>, second: () => Promise<B>) {
+  const { pending } = await withTransaction(t.db, async (tx) => {
+    await tx.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [eventId])
+    const a = first()
+    await waitForLocks(1)
+    const b = second()
+    await waitForLocks(2)
+    return { pending: [a, b] as const }
+  })
+  return Promise.all(pending)
+}
+
+async function statusesOf(eventId: string) {
+  return (await ticketsOf(eventId)).map(({ status }) => status)
+}
+
+test('corrida: compra e cancelamento, nas duas ordens', async () => {
+  const bought = await newEvent()
+  const [purchase, cancellation] = await inOrder(bought, buying(bought), cancelling(bought))
+  assert.deepEqual([purchase.status, cancellation.status], [303, 303])
+  assert.deepEqual(await statusesOf(bought), ['cancelled'])
+
+  const cancelled = await newEvent()
+  const [first, refused] = await inOrder(cancelled, cancelling(cancelled), buying(cancelled))
+  assert.deepEqual([first.status, refused.status], [303, 404])
+  assert.deepEqual(await statusesOf(cancelled), [])
+})
+
+test('corrida: resposta do gateway e cancelamento, nas duas ordens', async () => {
+  for (const [cardNumber, answeredFirst] of [
+    ['4000000000000001', 'refunded'],
+    ['4000000000000002', 'declined'],
+  ] as const) {
+    for (const cancelsFirst of [false, true]) {
+      const eventId = await newEvent()
+      await buy(eventId, cardNumber)
+      const answering = () => respond(eventId)
+      const cancel = cancelling(eventId)
+      await (cancelsFirst ? inOrder(eventId, cancel, answering) : inOrder(eventId, answering, cancel))
+
+      const { event, tickets: [ticket] } = await snapshot(eventId)
+      assert.equal(event.status, 'cancelled')
+      assert.equal(ticket.status, cancelsFirst ? 'cancelled' : answeredFirst)
+      assert.ok(ticket.delivered_at)
+    }
+  }
+})
+
+test('corrida: edição e cancelamento, nas duas ordens', async () => {
+  const edited = await newEvent()
+  const [edit, cancellation] = await inOrder(edited, editing(edited), cancelling(edited))
+  assert.deepEqual([edit.status, cancellation.status], [303, 303])
+  const { name, status, capacity, price_cents } = await storedEvent(edited)
+  assert.deepEqual([name, status, capacity, price_cents], ['Editado', 'cancelled', 50, 15000])
+
+  const cancelled = await newEvent()
+  const before = await storedEvent(cancelled)
+  const [first, refused] = await inOrder(cancelled, cancelling(cancelled), editing(cancelled))
+  assert.deepEqual([first.status, refused.status], [303, 409])
+  assert.deepEqual(await storedEvent(cancelled), { ...before, status: 'cancelled' })
+})
+
+test('corrida: dois cancelamentos, só o primeiro vale', async () => {
+  const eventId = await newEvent()
+  await addTicket(eventId, 'confirmed')
+  await addTicket(eventId, 'pending')
+  const [first, second] = await inOrder(eventId, cancelling(eventId), cancelling(eventId))
+  assert.equal(first.status, 303)
+  assert.deepEqual([second.status, second.alert], [409, 'Este evento já foi cancelado.'])
+  assert.deepEqual(await statusesOf(eventId), ['refunded', 'cancelled'])
+})
+
+test('corrida: compras e cancelamento simultâneos em 10 eventos', async () => {
+  for (let round = 1; round <= 10; round++) {
+    const eventId = await newEvent()
+    const cancelAt = randomInt(1, 21)
+    const statuses: number[] = []
+    let cancellation: ReturnType<typeof sendOverHttp> | undefined
+    await Promise.all(
+      Array.from({ length: 10 }, async () => {
+        for (let purchase = 0; purchase < 3; purchase++) {
+          statuses.push((await buying(eventId)()).status)
+          if (statuses.length === cancelAt) cancellation = cancelling(eventId)()
+        }
+      }),
+    )
+    const label = `evento ${round}, cancelado na resposta ${cancelAt}`
+    assert.equal((await cancellation)?.status, 303, label)
+    const accepted = statuses.filter((status) => status === 303)
+    const refused = statuses.filter((status) => status === 404)
+    assert.equal(accepted.length + refused.length, 30, label)
+    assert.deepEqual(await statusesOf(eventId), accepted.map(() => 'cancelled'), label)
+  }
+})
