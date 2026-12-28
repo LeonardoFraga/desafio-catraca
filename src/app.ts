@@ -1,6 +1,11 @@
 import cookie from '@fastify/cookie'
 import formbody from '@fastify/formbody'
-import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
+import Fastify, {
+  type FastifyError,
+  type FastifyInstance,
+  type FastifyReply,
+  type FastifyRequest,
+} from 'fastify'
 import type pg from 'pg'
 import { migrate } from '../db/migrate.ts'
 import { createPool } from '../db/pool.ts'
@@ -48,11 +53,16 @@ async function setupWeb(web: FastifyInstance): Promise<void> {
   })
 }
 
+function sendFrameworkError(error: FastifyError, request: FastifyRequest, reply: FastifyReply) {
+  if (request.url.startsWith('/api/')) return reply.send(error)
+  return sendBadRequest(reply, error.statusCode ?? 400)
+}
+
 export async function buildApp(
   config: Config,
   options: { logger?: boolean } = {},
 ): Promise<FastifyInstance> {
-  const app = Fastify(options)
+  const app = Fastify({ ...options, frameworkErrors: sendFrameworkError })
   const db = createPool(config.databaseUrl)
   db.on('error', (error) => app.log.error(error))
   app.addHook('onClose', () => db.end())

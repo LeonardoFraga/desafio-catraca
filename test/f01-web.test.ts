@@ -48,6 +48,18 @@ test('rota inexistente dá 404 em HTML', async () => {
   assert.match(response.body, /<h1>Página não encontrada<\/h1>/)
 })
 
+test('endereço malformado mostra Requisição inválida, menos na API', async () => {
+  const page = await fetch(`${t.url}/%ZZ`)
+  assert.equal(page.status, 400)
+  assert.match(page.headers.get('content-type') ?? '', /text\/html/)
+  assert.match(await page.text(), /<h1>Requisição inválida<\/h1>/)
+
+  const api = await fetch(`${t.url}/api/partner/tickets/%ZZ`)
+  assert.equal(api.status, 400)
+  assert.match(api.headers.get('content-type') ?? '', /application\/json/)
+  assert.match(await api.text(), /FST_ERR_BAD_URL/)
+})
+
 test('reiniciar mantém o banco e troca o endereço', async () => {
   await t.db.query("UPDATE users SET created_at = '2020-01-01' WHERE email = 'org.a@catraca.test'")
   await t.restart()
