@@ -19,6 +19,7 @@ import type { Config } from './config.ts'
 import { eventRoutes } from './events/routes.ts'
 import { gatewayWorker } from './gateway/worker.ts'
 import { partnerRoutes } from './partner/routes.ts'
+import { escapeMalformedPath } from './partner/url.ts'
 import { purchaseRoutes } from './purchases/routes.ts'
 import { type NavLink, sendBadRequest, sendError, sendNotFound } from './web/pages.ts'
 
@@ -71,6 +72,7 @@ export async function buildApp(
   const app = Fastify({
     ...options,
     frameworkErrors: sendFrameworkError,
+    rewriteUrl: (request) => escapeMalformedPath(request.url ?? '/'),
     routerOptions: { maxParamLength: maxHeaderSize },
   })
   const db = createPool(config.databaseUrl)
