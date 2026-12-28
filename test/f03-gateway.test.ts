@@ -38,22 +38,25 @@ async function newEvent(capacity = 1) {
   return id
 }
 
-async function buy(ending: string, options: { eventId?: string; delayMs?: number } = {}) {
+async function buy(
+  ending: string,
+  { eventId, delayMs }: { eventId?: string; delayMs?: number } = {},
+) {
   const charge = parseCard(`400000000000${ending}`)
   assert.ok(charge)
-  const { db, config } = t.app
-  const delay = options.delayMs && ([options.delayMs, options.delayMs] as const)
+  const config = { ...t.app.config }
+  if (delayMs) config.gatewayFastMs = config.gatewaySlowMs = [delayMs, delayMs]
   const result = await purchaseTicket(
-    { db, config: delay ? { ...config, gatewayFastMs: delay, gatewaySlowMs: delay } : config },
+    { db: t.db, config },
     {
-      eventId: options.eventId ?? (await newEvent()),
+      eventId: eventId ?? (await newEvent()),
       buyerId: null,
       buyerEmail: 'x@example.com',
       charge,
     },
   )
-  assert.equal(result.outcome, 'created')
-  return (result as { ticketId: string }).ticketId
+  assert.ok(result.outcome === 'created')
+  return result.ticketId
 }
 
 async function read(ticketId: string) {
@@ -136,13 +139,17 @@ test('F03-AC12: o prazo sobrevive ao reinício, vencido ou não com o produto pa
 })
 
 test('a resposta para ingresso que já não está pendente não o altera, mas fica entregue', async () => {
+  const expected: [ticketId: string, status: string][] = []
   for (const status of ['cancelled', 'refunded']) {
     for (const ending of ['0001', '0002']) {
       const ticketId = await buy(ending, { delayMs: HOUR_MS })
       await observer.query('UPDATE tickets SET status = $2 WHERE id = $1', [ticketId, status])
-      await makeDue(ticketId)
-      assert.equal((await delivered(ticketId)).status, status)
+      expected.push([ticketId, status])
     }
+  }
+  await makeDue(...expected.map(([ticketId]) => ticketId))
+  for (const [ticketId, status] of expected) {
+    assert.equal((await delivered(ticketId)).status, status)
   }
 })
 
