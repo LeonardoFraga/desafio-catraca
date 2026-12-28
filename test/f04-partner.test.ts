@@ -13,6 +13,7 @@ const HOUR_MS = 3_600_000
 let t: TestApp
 let organizerId: number
 let organizer: string
+let participant: string
 
 before(async () => {
   t = await startTestApp({
@@ -23,6 +24,7 @@ before(async () => {
   const { rows } = await t.db.query("SELECT id FROM users WHERE email = 'org.a@catraca.test'")
   organizerId = rows[0].id
   organizer = await t.login('org.a@catraca.test', 'organizador-a')
+  participant = await t.login('participante@catraca.test', 'participante-1')
 })
 
 after(() => t.close())
@@ -84,6 +86,19 @@ function submit(url: string, cookie: string, fields: Record<string, string> = {}
   })
 }
 
+function buy(eventId: string, fields: { buyerEmail?: unknown; cardNumber?: unknown } = {}) {
+  const payload = JSON.stringify({ buyerEmail: 'ana@example.com', cardNumber: APPROVED, ...fields })
+  return call('POST', `/events/${eventId}/purchases`, { headers: json, payload })
+}
+
+async function countTickets() {
+  const { rows } = await t.db.query('SELECT count(*) AS total FROM tickets')
+  return rows[0].total
+}
+
+const invalid = { status: 422, body: { error: 'invalid_request' } }
+const unavailable = { status: 404, body: { error: 'event_not_available' } }
+const soldOut = { status: 409, body: { error: 'sold_out' } }
 const notFound = { status: 404, body: { error: 'not_found' } }
 
 function overHttp(method: string, path: string, headers: Record<string, string | string[]>, payload = '') {
@@ -172,18 +187,165 @@ test('F04-AC1: a listagem traz só o que está à venda, com os campos do contra
   assert.deepEqual(await call('GET', '/events'), { status: 200, body: [] })
 
   const open = await newEvent({ capacity: 6 })
-  const soldOut = await newEvent({ name: 'Lotado', capacity: 1 })
+  const full = await newEvent({ name: 'Lotado', capacity: 1 })
   await newEvent({ status: 'draft' })
   await newEvent({ status: 'cancelled' })
   for (const status of ['pending', 'confirmed', 'declined', 'cancelled', 'refunded']) {
     await insertTicket(open, status)
   }
-  await insertTicket(soldOut, 'confirmed')
+  await insertTicket(full, 'confirmed')
 
   const common = { startsAt: '2035-06-10T21:00:00-03:00', priceCents: 10000 }
   const { status, body } = await call('GET', '/events?x=%ZZ')
   assert.equal(status, 200)
   assert.equal(body.length, 2)
   assert.deepEqual(await listed(open), { id: open, name: 'Jazz no Porão', ...common, availableSeats: 4 })
-  assert.deepEqual(await listed(soldOut), { id: soldOut, name: 'Lotado', ...common, availableSeats: 0 })
+  assert.deepEqual(await listed(full), { id: full, name: 'Lotado', ...common, availableSeats: 0 })
+})
+
+test('F04-AC2: a compra responde 202 sem esperar o gateway e não pertence a conta', async () => {
+  const eventId = await newEvent()
+  const payload = JSON.stringify({ cardNumber: APPROVED, buyerEmail: ' Ana@Example.com ', extra: true })
+  const { status, body } = await call('POST', `/events/${eventId}/purchases`, {
+    headers: { 'content-type': 'application/json; charset=utf-8' },
+    payload,
+  })
+  const { rows } = await t.db.query('SELECT * FROM tickets WHERE event_id = $1', [eventId])
+  assert.equal(rows.length, 1)
+  assert.equal(status, 202)
+  assert.deepEqual(body, { ticketId: rows[0].id, code: rows[0].code, status: 'pending' })
+  assert.equal(rows[0].buyer_email, 'ana@example.com')
+  assert.equal(rows[0].buyer_id, null)
+  assert.equal(rows[0].price_cents, 10000)
+  assert.equal((await listed(eventId)).availableSeats, 4)
+})
+
+test('F04-AC5: corpo inválido dá 422 e não cria ingresso', async () => {
+  const eventId = await newEvent()
+  const before = await countTickets()
+  const path = `/events/${eventId}/purchases`
+
+  for (const payload of [
+    '{',
+    `${purchaseBody}}`,
+    '',
+    'null',
+    '[]',
+    `[${purchaseBody}]`,
+    '1',
+    '"texto"',
+    '{}',
+    JSON.stringify({ buyeremail: 'ana@example.com', cardnumber: APPROVED }),
+    JSON.stringify({ buyerEmail: 'ana@example.com', cardNumber: APPROVED, x: 'y'.repeat(2 ** 20) }),
+  ]) {
+    const response = await call('POST', path, { headers: json, payload })
+    assert.deepEqual(response, invalid, payload.slice(0, 80))
+  }
+  for (const type of [undefined, 'text/plain', 'lixo', 'application/x-www-form-urlencoded']) {
+    const headers: Record<string, string> = type ? { 'content-type': type } : {}
+    assert.deepEqual(await call('POST', path, { headers, payload: purchaseBody }), invalid, type)
+  }
+  assert.deepEqual(await call('POST', path), invalid)
+
+  for (const buyerEmail of [
+    undefined,
+    null,
+    1,
+    ['ana@example.com'],
+    '',
+    'ana',
+    'ana@',
+    '@example.com',
+    'ana@example',
+    'ana @example.com',
+    'ana@example.com\0',
+    `${'a'.repeat(250)}@example.com`,
+  ]) {
+    assert.deepEqual(await buy(eventId, { buyerEmail }), invalid, JSON.stringify(buyerEmail))
+  }
+  for (const cardNumber of [
+    undefined,
+    null,
+    4000000000000001,
+    [APPROVED],
+    '',
+    '400000000000001',
+    '40000000000000001',
+    '4000 0000 0000 0001',
+    ` ${APPROVED}`,
+    `${APPROVED}\n`,
+    '400000000000000a',
+  ]) {
+    assert.deepEqual(await buy(eventId, { cardNumber }), invalid, JSON.stringify(cardNumber))
+  }
+  assert.equal(await countTickets(), before)
+})
+
+test('F04-AC6, AC7 e AC8: os erros da compra seguem a ordem 401, 422, 404, 409', async () => {
+  const draft = await newEvent({ status: 'draft' })
+  const cancelled = await newEvent({ status: 'cancelled' })
+  const full = await newEvent({ capacity: 1 })
+  assert.equal((await buy(full)).status, 202)
+  const before = await countTickets()
+
+  const missing = ['evt_0000000000000000', 'x'.repeat(6000), '%00', '%ZZ', '%FF', 'a%2Fb']
+  for (const [eventId, expected] of [
+    ...[draft, cancelled, ...missing].map((id) => [id, unavailable] as const),
+    [full, soldOut] as const,
+  ]) {
+    assert.deepEqual(await buy(eventId), expected, eventId)
+    assert.deepEqual(await buy(eventId, { cardNumber: '123' }), invalid, eventId)
+    assert.deepEqual(await buy(eventId, { buyerEmail: 'sem-arroba' }), invalid, eventId)
+    const broken = { headers: { ...json, 'x-api-key': 'outra' }, payload: '{' }
+    assert.deepEqual(await call('POST', `/events/${eventId}/purchases`, broken), {
+      status: 401,
+      body: { error: 'unauthorized' },
+    })
+  }
+  assert.equal(await countTickets(), before)
+  assert.equal((await listed(full)).availableSeats, 0)
+})
+
+test('X05: publicação e edição pela interface valem na consulta e na compra seguintes', async () => {
+  const eventId = await newEvent({ capacity: 3, status: 'draft' })
+  assert.equal(await listed(eventId), undefined)
+  assert.deepEqual(await buy(eventId), unavailable)
+
+  const page = `/organizador/eventos/${eventId}`
+  assert.equal((await submit(`${page}/publicar`, organizer)).status, 303)
+  assert.equal((await listed(eventId)).availableSeats, 3)
+  assert.equal((await buy(eventId)).status, 202)
+
+  const edition = {
+    name: 'Feira',
+    startsAt: '2035-07-01T20:30',
+    venue: 'Praça',
+    capacity: '5',
+    price: '60,50',
+  }
+  assert.equal((await submit(page, organizer, edition)).status, 303)
+  assert.deepEqual(await listed(eventId), {
+    id: eventId,
+    name: 'Feira',
+    startsAt: '2035-07-01T20:30:00-03:00',
+    priceCents: 6050,
+    availableSeats: 4,
+  })
+  assert.equal((await buy(eventId)).status, 202)
+  const { rows } = await t.db.query(
+    'SELECT price_cents FROM tickets WHERE event_id = $1 ORDER BY created_at',
+    [eventId],
+  )
+  assert.deepEqual(rows.map((ticket) => ticket.price_cents), [10000, 6050])
+})
+
+test('F04-AC12: compra com o e-mail de um participante não aparece para ele', async () => {
+  const eventId = await newEvent({ name: 'Só pela API' })
+  assert.equal((await buy(eventId, { buyerEmail: 'participante@catraca.test' })).status, 202)
+  const own = await newEvent({ name: 'Pela vitrine' })
+  await submit(`/eventos/${own}/comprar`, participant, { cardNumber: APPROVED })
+
+  const { body } = await t.app.inject({ url: '/meus-ingressos', headers: { cookie: participant } })
+  assert.match(body, /Pela vitrine/)
+  assert.doesNotMatch(body, /Só pela API/)
 })

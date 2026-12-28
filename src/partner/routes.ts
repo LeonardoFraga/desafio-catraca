@@ -1,7 +1,15 @@
 import type { FastifyError, FastifyInstance } from 'fastify'
+import { parseEmail } from '../auth/email.ts'
 import { listEventsOnSale } from '../events/events.ts'
 import { toLocalInput } from '../events/format.ts'
+import { parseCard } from '../gateway/card.ts'
+import { purchaseTicket } from '../purchases/purchase.ts'
 import { requireApiKey } from './auth.ts'
+
+interface PurchaseRoute {
+  Params: { eventId: string }
+  Body: { buyerEmail?: unknown; cardNumber?: unknown } | null | undefined
+}
 
 export async function partnerRoutes(app: FastifyInstance): Promise<void> {
   app.addHook('onRequest', requireApiKey(app.config.partnerApiKey))
@@ -26,5 +34,26 @@ export async function partnerRoutes(app: FastifyInstance): Promise<void> {
       priceCents: event.priceCents,
       availableSeats: event.availableSeats,
     }))
+  })
+
+  app.post<PurchaseRoute>('/events/:eventId/purchases', async (request, reply) => {
+    const buyerEmail = parseEmail(request.body?.buyerEmail)
+    const charge = parseCard(request.body?.cardNumber)
+    if (!buyerEmail || !charge) return reply.code(422).send({ error: 'invalid_request' })
+
+    const { eventId } = request.params
+    const result = eventId.includes('\0')
+      ? ({ outcome: 'unavailable' } as const)
+      : await purchaseTicket(app, { eventId, buyerId: null, buyerEmail, charge })
+    switch (result.outcome) {
+      case 'unavailable':
+        return reply.code(404).send({ error: 'event_not_available' })
+      case 'sold_out':
+        return reply.code(409).send({ error: 'sold_out' })
+      case 'created':
+        return reply
+          .code(202)
+          .send({ ticketId: result.ticketId, code: result.code, status: 'pending' })
+    }
   })
 }
