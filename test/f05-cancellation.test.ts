@@ -163,3 +163,31 @@ test('F05-AC8 e X06: só o dono cancela, e quem não é não recebe dado do even
   assert.equal((await open(url, organizer)).statusCode, 404)
   assert.deepEqual(await snapshot(eventId), before)
 })
+
+test('F05-AC1 e AC4: a gestão só oferece o cancelamento em evento publicado', async () => {
+  const page = async (eventId: string) => (await open(manage(eventId), organizer)).body
+  const buttonsOf = (body: string) =>
+    [...body.matchAll(/<button>(.*?)<\/button>/g)].map(([, label]) => label)
+
+  const draft = await page(await newEvent('draft'))
+  assert.deepEqual(buttonsOf(draft), ['Sair', 'Publicar evento', 'Salvar alterações'])
+
+  const eventId = await newEvent()
+  const published = await page(eventId)
+  assert.deepEqual(buttonsOf(published), ['Sair', 'Cancelar evento', 'Salvar alterações'])
+  const form = new RegExp(`<form method="post" action="${manage(eventId)}/cancelar">([^]*?)</form>`)
+  assert.match(
+    form.exec(published)?.[1] ?? '',
+    /^\s*<p>Esta ação não pode ser desfeita\. .*estornados.*cancelados\.<\/p>\s*<button>Cancelar evento<\/button>\s*$/,
+  )
+  assert.doesNotMatch(published, /<script|\son\w+=/i)
+
+  await send(`${manage(eventId)}/cancelar`, organizer)
+  const again = await send(`${manage(eventId)}/cancelar`, organizer)
+  for (const cancelled of [await page(eventId), again.body]) {
+    assert.match(cancelled, /<dt>Situação<\/dt><dd>Cancelado<\/dd>/)
+    assert.match(cancelled, /<dt>Vagas disponíveis<\/dt><dd>0<\/dd>/)
+    assert.deepEqual(buttonsOf(cancelled), ['Sair'])
+    assert.doesNotMatch(cancelled, /Evento cancelado/)
+  }
+})
