@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { newId } from '../db/pool.ts'
 import { checkIn, parseCode } from '../src/checkin/checkin.ts'
 import { createEvent } from '../src/events/events.ts'
 import { generateCode } from '../src/purchases/purchase.ts'
 import { startTestApp, type TestApp } from './helpers.ts'
 
+const KEY = 'chave-dos-testes'
+const APPROVED = '4000000000000001'
+const DECLINED = '4000000000000002'
 const HOUR_MS = 3_600_000
 const STATUSES = ['pending', 'confirmed', 'declined', 'cancelled', 'refunded']
 
@@ -16,7 +20,11 @@ let otherOrganizer: string
 let participant: string
 
 before(async () => {
-  t = await startTestApp({ gatewayFastMs: [HOUR_MS, HOUR_MS], gatewaySlowMs: [HOUR_MS, HOUR_MS] })
+  t = await startTestApp({
+    partnerApiKey: KEY,
+    gatewayFastMs: [HOUR_MS, HOUR_MS],
+    gatewaySlowMs: [HOUR_MS, HOUR_MS],
+  })
   const { rows } = await t.db.query("SELECT id FROM users WHERE email = 'org.a@catraca.test'")
   organizerId = rows[0].id
   organizer = await t.login('org.a@catraca.test', 'organizador-a')
@@ -26,12 +34,12 @@ before(async () => {
 
 after(() => t.close())
 
-async function newEvent(status = 'published') {
+async function newEvent(status = 'published', capacity = 20) {
   const id = await createEvent(t.db, organizerId, {
     name: 'Jazz no Porão',
     startsAt: new Date('2035-06-11T00:00:00Z'),
     venue: 'Bar do Zé',
-    capacity: 20,
+    capacity,
     priceCents: 10000,
   })
   await t.db.query('UPDATE events SET status = $2 WHERE id = $1', [id, status])
@@ -298,5 +306,154 @@ test('F06-AC11 e X07: quem não é dono não vê o painel nem faz check-in', asy
   assert.equal((await open(action)).statusCode, 404)
   const missing = `${manage('evt_0000000000000000')}/check-in`
   assert.equal((await post(missing, `code=${code}`)).statusCode, 404)
+  assert.deepEqual(await snapshot(eventId), before)
+})
+
+async function until(condition: () => Promise<boolean>, what: string) {
+  const deadline = performance.now() + 20_000
+  while (!(await condition())) {
+    if (performance.now() > deadline) assert.fail(`não aconteceu a tempo: ${what}`)
+    await sleep(20)
+  }
+}
+
+async function answerFromGateway(eventId: string) {
+  await t.db.query(
+    `UPDATE gateway_charges SET respond_at = clock_timestamp()
+     WHERE delivered_at IS NULL AND ticket_id IN (SELECT id FROM tickets WHERE event_id = $1)`,
+    [eventId],
+  )
+  await until(async () => {
+    const { rows } = await t.db.query(
+      `SELECT 1 FROM gateway_charges JOIN tickets ON tickets.id = ticket_id
+       WHERE event_id = $1 AND delivered_at IS NULL`,
+      [eventId],
+    )
+    return rows.length === 0
+  }, `respostas do gateway em ${eventId}`)
+}
+
+async function partner(path: string, payload?: object) {
+  const response = await t.app.inject({
+    method: payload ? 'POST' : 'GET',
+    url: `/api/partner${path}`,
+    headers: { 'x-api-key': KEY },
+    payload,
+  })
+  return { status: response.statusCode, body: response.json() }
+}
+
+function sell(eventId: string, cardNumber = APPROVED) {
+  return partner(`/events/${eventId}/purchases`, { buyerEmail: 'ana@example.com', cardNumber })
+}
+
+async function buyOnline(eventId: string, cardNumber = APPROVED) {
+  const { statusCode } = await post(
+    `/eventos/${eventId}/comprar`,
+    `cardNumber=${cardNumber}`,
+    participant,
+  )
+  assert.equal(statusCode, 303)
+  const { body } = await open('/meus-ingressos', participant)
+  const ticketId = /<tr id="(tkt_[^"]*)"/.exec(body)?.[1]
+  return (await partner(`/tickets/${ticketId}`)).body as { ticketId: string; code: string }
+}
+
+async function ticketState({ ticketId }: { ticketId: string }) {
+  const { status, checkedIn } = (await partner(`/tickets/${ticketId}`)).body
+  return [status, checkedIn]
+}
+
+async function answerTo(eventId: string, code: string) {
+  const { headers: { location } } = await submit(eventId, code)
+  return /<p role="(?:status|alert)">(?:<strong>)?([^<]*)/.exec((await open(String(location))).body)?.[1]
+}
+
+// Confirmados, Pendentes, Check-ins, Vagas disponíveis, Receita e Estornados
+async function panelOf(eventId: string) {
+  const { body } = await open(manage(eventId))
+  const block = /<h2>Painel<\/h2>\n<dl>([^]*?)<\/dl>/.exec(body)?.[1] ?? ''
+  return [...block.matchAll(/<dd>(.*)<\/dd>/g)].map(([, value]) => value)
+}
+
+test('F06-AC8, AC9, X10 e X11: vitrine e API entram nos números e passam no check-in', async () => {
+  const eventId = await newEvent()
+  const online = await buyOnline(eventId)
+  const viaApi = (await sell(eventId)).body
+  const declined = await buyOnline(eventId, DECLINED)
+  assert.equal(await answerTo(eventId, online.code), 'Ingresso não confirmado')
+  assert.deepEqual(await panelOf(eventId), ['0', '3', '0', '17', 'R$ 0,00', '0'])
+
+  await answerFromGateway(eventId)
+  assert.equal(await answerTo(eventId, declined.code), 'Ingresso não confirmado')
+  assert.deepEqual(await panelOf(eventId), ['2', '0', '0', '18', 'R$ 200,00', '0'])
+
+  const edition = new URLSearchParams({
+    name: 'Jazz no Porão',
+    startsAt: '2035-06-10T21:00',
+    venue: 'Bar do Zé',
+    capacity: '20',
+    price: '150,00',
+  })
+  assert.equal((await post(manage(eventId), edition.toString())).statusCode, 303)
+  await sell(eventId)
+  assert.deepEqual(await panelOf(eventId), ['2', '1', '0', '17', 'R$ 200,00', '0'])
+  await answerFromGateway(eventId)
+  assert.deepEqual(await panelOf(eventId), ['3', '0', '0', '17', 'R$ 350,00', '0'])
+
+  for (const [ticket, checkIns] of [[online, '1'], [viaApi, '2']] as const) {
+    assert.deepEqual(await ticketState(ticket), ['confirmed', false])
+    assert.equal(await answerTo(eventId, ticket.code), 'Entrada liberada')
+    assert.deepEqual(await ticketState(ticket), ['confirmed', true])
+    assert.deepEqual(await panelOf(eventId), ['3', '0', checkIns, '17', 'R$ 350,00', '0'])
+  }
+
+  const onSale = (await partner('/events')).body.find(({ id }: { id: string }) => id === eventId)
+  assert.equal(onSale.availableSeats, 17)
+  const item = new RegExp(`<li id="${eventId}">([^]*?)</li>`).exec((await open('/', '')).body)?.[1]
+  assert.match(item ?? '', /<dt>Vagas disponíveis<\/dt><dd>17<\/dd>/)
+})
+
+test('X11: 30 compras simultâneas pela API em lotação 5 dão 5 confirmados e nenhuma vaga', async () => {
+  const eventId = await newEvent('published', 5)
+  const sales = await Promise.all(Array.from({ length: 30 }, () => sell(eventId)))
+  assert.equal(sales.filter(({ status }) => status === 202).length, 5)
+  assert.equal(sales.filter(({ status }) => status === 409).length, 25)
+  await answerFromGateway(eventId)
+  assert.deepEqual(await panelOf(eventId), ['5', '0', '0', '0', 'R$ 500,00', '0'])
+})
+
+test('F06-AC5, AC10, X12 e X13: o cancelamento vale para check-in, painel e API', async () => {
+  const eventId = await newEvent()
+  const confirmed = await buyOnline(eventId)
+  const entered = (await sell(eventId)).body
+  await answerFromGateway(eventId)
+  const approvedLater = (await sell(eventId)).body
+  const declinedLater = (await sell(eventId, DECLINED)).body
+  assert.equal(await answerTo(eventId, entered.code), 'Entrada liberada')
+  const listed = async () =>
+    (await partner('/events')).body.some(({ id }: { id: string }) => id === eventId)
+  assert.equal(await listed(), true)
+
+  assert.equal((await post(`${manage(eventId)}/cancelar`)).statusCode, 303)
+  const check = async () => {
+    for (const [ticket, status, checkedIn] of [
+      [confirmed, 'refunded', false],
+      [entered, 'refunded', true],
+      [approvedLater, 'cancelled', false],
+      [declinedLater, 'cancelled', false],
+    ] as const) {
+      assert.deepEqual(await ticketState(ticket), [status, checkedIn])
+      assert.equal(await answerTo(eventId, ticket.code), 'Evento cancelado')
+    }
+    assert.equal(await answerTo(eventId, 'ZZZZZZZZ'), 'Ingresso inválido para este evento')
+    assert.deepEqual(await panelOf(eventId), ['0', '0', '0', '0', 'R$ 0,00', '2'])
+    assert.equal(await listed(), false)
+    assert.deepEqual(await sell(eventId), { status: 404, body: { error: 'event_not_available' } })
+  }
+  await check()
+  const before = await snapshot(eventId)
+  await answerFromGateway(eventId)
+  await check()
   assert.deepEqual(await snapshot(eventId), before)
 })
