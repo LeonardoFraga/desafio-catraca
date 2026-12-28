@@ -1,19 +1,20 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
 import { request as httpRequest } from 'node:http'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { createPool } from '../db/pool.ts'
+import { createPool, newId } from '../db/pool.ts'
 import { createEvent } from '../src/events/events.ts'
 import { escapeMalformedPath } from '../src/partner/url.ts'
+import { generateCode } from '../src/purchases/purchase.ts'
 import { createTestDatabase, startTestApp, type TestApp } from './helpers.ts'
 
 const KEY = 'chave-dos-testes'
 const APPROVED = '4000000000000001'
 const HOUR_MS = 3_600_000
+const STATUSES = ['pending', 'confirmed', 'declined', 'cancelled', 'refunded']
 
 let t: TestApp
 let organizerId: number
@@ -47,8 +48,8 @@ async function newEvent(changes: { name?: string; capacity?: number; status?: st
 }
 
 async function insertTicket(eventId: string, status: string) {
-  const id = `tkt_${randomBytes(8).toString('hex')}`
-  const code = randomBytes(4).toString('hex').toUpperCase()
+  const id = newId('tkt')
+  const code = generateCode()
   await t.db.query(
     `INSERT INTO tickets (id, code, event_id, buyer_email, price_cents, status)
      VALUES ($1, $2, $3, 'x@example.com', 10000, $4)`,
@@ -74,7 +75,13 @@ async function call(method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE', path: s
 }
 
 const json = { 'content-type': 'application/json' }
-const purchaseBody = JSON.stringify({ buyerEmail: 'ana@example.com', cardNumber: APPROVED })
+const purchase = { buyerEmail: 'ana@example.com', cardNumber: APPROVED }
+const purchaseBody = JSON.stringify(purchase)
+
+const invalid = { status: 422, body: { error: 'invalid_request' } }
+const unavailable = { status: 404, body: { error: 'event_not_available' } }
+const soldOut = { status: 409, body: { error: 'sold_out' } }
+const notFound = { status: 404, body: { error: 'not_found' } }
 
 async function listed(eventId: string) {
   const { status, body } = await call('GET', '/events')
@@ -92,7 +99,7 @@ function submit(url: string, cookie: string, fields: Record<string, string> = {}
 }
 
 function buy(eventId: string, fields: { buyerEmail?: unknown; cardNumber?: unknown } = {}) {
-  const payload = JSON.stringify({ buyerEmail: 'ana@example.com', cardNumber: APPROVED, ...fields })
+  const payload = JSON.stringify({ ...purchase, ...fields })
   return call('POST', `/events/${eventId}/purchases`, { headers: json, payload })
 }
 
@@ -101,9 +108,6 @@ async function countTickets() {
   return rows[0].total
 }
 
-const invalid = { status: 422, body: { error: 'invalid_request' } }
-const unavailable = { status: 404, body: { error: 'event_not_available' } }
-const soldOut = { status: 409, body: { error: 'sold_out' } }
 async function until(condition: () => Promise<boolean> | boolean, what: string) {
   const deadline = performance.now() + 20_000
   while (!(await condition())) {
@@ -117,12 +121,13 @@ async function answerFromGateway(ticketId: string) {
     'UPDATE gateway_charges SET respond_at = clock_timestamp() WHERE ticket_id = $1',
     [ticketId],
   )
-  const status = async () => (await call('GET', `/tickets/${ticketId}`)).body.status
-  await until(async () => (await status()) !== 'pending', `resposta de ${ticketId}`)
-  return status()
+  let status = 'pending'
+  await until(async () => {
+    status = (await call('GET', `/tickets/${ticketId}`)).body.status
+    return status !== 'pending'
+  }, `resposta de ${ticketId}`)
+  return status
 }
-
-const notFound = { status: 404, body: { error: 'not_found' } }
 
 function overHttp(method: string, path: string, headers: Record<string, string | string[]>, payload = '') {
   return new Promise<string>((resolve, reject) => {
@@ -213,7 +218,7 @@ test('F04-AC1: a listagem traz só o que está à venda, com os campos do contra
   const full = await newEvent({ name: 'Lotado', capacity: 1 })
   await newEvent({ status: 'draft' })
   await newEvent({ status: 'cancelled' })
-  for (const status of ['pending', 'confirmed', 'declined', 'cancelled', 'refunded']) {
+  for (const status of STATUSES) {
     await insertTicket(open, status)
   }
   await insertTicket(full, 'confirmed')
@@ -245,7 +250,7 @@ test('F04-AC2: a compra responde 202 sem esperar o gateway e não pertence a con
 
 test('F04-AC5: corpo inválido dá 422 e não cria ingresso', async () => {
   const eventId = await newEvent()
-  const before = await countTickets()
+  const ticketsBefore = await countTickets()
   const path = `/events/${eventId}/purchases`
 
   for (const payload of [
@@ -259,7 +264,7 @@ test('F04-AC5: corpo inválido dá 422 e não cria ingresso', async () => {
     '"texto"',
     '{}',
     JSON.stringify({ buyeremail: 'ana@example.com', cardnumber: APPROVED }),
-    JSON.stringify({ buyerEmail: 'ana@example.com', cardNumber: APPROVED, x: 'y'.repeat(2 ** 20) }),
+    JSON.stringify({ ...purchase, x: 'y'.repeat(2 ** 20) }),
   ]) {
     const response = await call('POST', path, { headers: json, payload })
     assert.deepEqual(response, invalid, payload.slice(0, 80))
@@ -301,7 +306,7 @@ test('F04-AC5: corpo inválido dá 422 e não cria ingresso', async () => {
   ]) {
     assert.deepEqual(await buy(eventId, { cardNumber }), invalid, JSON.stringify(cardNumber))
   }
-  assert.equal(await countTickets(), before)
+  assert.equal(await countTickets(), ticketsBefore)
 })
 
 test('F04-AC6, AC7 e AC8: os erros da compra seguem a ordem 401, 422, 404, 409', async () => {
@@ -309,7 +314,7 @@ test('F04-AC6, AC7 e AC8: os erros da compra seguem a ordem 401, 422, 404, 409',
   const cancelled = await newEvent({ status: 'cancelled' })
   const full = await newEvent({ capacity: 1 })
   assert.equal((await buy(full)).status, 202)
-  const before = await countTickets()
+  const ticketsBefore = await countTickets()
 
   const missing = ['evt_0000000000000000', 'x'.repeat(6000), '%00', '%ZZ', '%FF', 'a%2Fb']
   for (const [eventId, expected] of [
@@ -325,7 +330,7 @@ test('F04-AC6, AC7 e AC8: os erros da compra seguem a ordem 401, 422, 404, 409',
       body: { error: 'unauthorized' },
     })
   }
-  assert.equal(await countTickets(), before)
+  assert.equal(await countTickets(), ticketsBefore)
   assert.equal((await listed(full)).availableSeats, 0)
 })
 
@@ -392,7 +397,7 @@ test('F04-AC3: a consulta vale para a API e a vitrine e acompanha o gateway', as
 
 test('a consulta mostra os cinco status, com checkedIn à parte', async () => {
   const eventId = await newEvent({ status: 'cancelled' })
-  for (const status of ['pending', 'confirmed', 'declined', 'cancelled', 'refunded']) {
+  for (const status of STATUSES) {
     const ticket = { ...(await insertTicket(eventId, status)), eventId, status }
     const path = `/tickets/${ticket.ticketId}`
     assert.deepEqual((await call('GET', path)).body, { ...ticket, checkedIn: false })

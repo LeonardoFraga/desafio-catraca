@@ -63,9 +63,8 @@ export async function partnerRoutes(app: FastifyInstance): Promise<void> {
     if (!buyerEmail || !charge) return reply.code(422).send({ error: 'invalid_request' })
 
     const { eventId } = request.params
-    const result = eventId.includes('\0')
-      ? ({ outcome: 'unavailable' } as const)
-      : await purchaseTicket(app, { eventId, buyerId: null, buyerEmail, charge })
+    if (eventId.includes('\0')) return reply.code(404).send({ error: 'event_not_available' })
+    const result = await purchaseTicket(app, { eventId, buyerId: null, buyerEmail, charge })
     switch (result.outcome) {
       case 'unavailable':
         return reply.code(404).send({ error: 'event_not_available' })
