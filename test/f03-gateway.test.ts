@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { after, before, mock, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type pg from 'pg'
-import { createPool } from '../db/pool.ts'
+import { createPool, withTransaction } from '../db/pool.ts'
 import { countOccupiedSeats, createEvent } from '../src/events/events.ts'
 import { parseCard } from '../src/gateway/card.ts'
 import { purchaseTicket } from '../src/purchases/purchase.ts'
@@ -74,7 +74,7 @@ async function makeDue(...ticketIds: string[]) {
 }
 
 async function until(condition: () => Promise<boolean> | boolean, what: string) {
-  const deadline = performance.now() + 20_000
+  const deadline = performance.now() + 10_000
   while (!(await condition())) {
     if (performance.now() > deadline) assert.fail(`não aconteceu a tempo: ${what}`)
     await sleep(20)
@@ -194,26 +194,25 @@ test('encerrar espera a entrega em andamento, e o reinício entrega o que faltou
     tickets.push(await buy('0001', { eventId, delayMs: HOUR_MS }))
   }
   const errors = mock.method(t.app.log, 'error', () => {})
-  const holder = await observer.connect()
-  await holder.query('BEGIN')
-  await holder.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [eventId])
-  await makeDue(...tickets)
-  await until(async () => {
-    const { rows } = await observer.query(
-      `SELECT 1 FROM pg_stat_activity
-       WHERE datname = current_database() AND wait_event_type = 'Lock'`,
-    )
-    return rows.length > 0
-  }, 'entrega esperando a trava')
+  const { closing } = await withTransaction(observer, async (tx) => {
+    await tx.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [eventId])
+    await makeDue(...tickets)
+    await until(async () => {
+      const { rows } = await observer.query(
+        `SELECT 1 FROM pg_stat_activity
+         WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+      )
+      return rows.length > 0
+    }, 'entrega esperando a trava')
 
-  let closed = false
-  const closing = t.app.close().then(() => {
-    closed = true
+    let closed = false
+    const closing = t.app.close().then(() => {
+      closed = true
+    })
+    await sleep(100)
+    assert.equal(closed, false)
+    return { closing }
   })
-  await sleep(100)
-  assert.equal(closed, false)
-  await holder.query('COMMIT')
-  holder.release()
   await closing
   assert.equal(errors.mock.callCount(), 0)
   errors.mock.restore()

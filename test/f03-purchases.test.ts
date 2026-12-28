@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { withTransaction } from '../db/pool.ts'
 import { createEvent, findEventWithSeats } from '../src/events/events.ts'
 import { parseCard } from '../src/gateway/card.ts'
@@ -323,4 +324,128 @@ test('F03-AC10: envio direto para evento fora de venda é recusado sem revelar o
   assert.equal((await buy('%00')).statusCode, 400)
   assert.equal((await buy(draft, participant, '123')).statusCode, 422)
   assert.deepEqual(await totals(), before)
+})
+
+function buyOverHttp(eventId: string) {
+  return fetch(`${t.url}/eventos/${eventId}/comprar`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: participant },
+    body: new URLSearchParams({ cardNumber: APPROVED }),
+  })
+}
+
+function edit(eventId: string, capacity: number, price: string) {
+  return fetch(`${t.url}/organizador/eventos/${eventId}`, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { cookie: organizer },
+    body: new URLSearchParams({
+      name: 'Editado',
+      startsAt: '2035-06-10T21:00',
+      venue: 'Bar do Zé',
+      capacity: String(capacity),
+      price,
+    }),
+  })
+}
+
+test('X04: preço e lotação editados valem para a compra seguinte', async () => {
+  const eventId = await newEvent({ capacity: 2 })
+  await buy(eventId)
+  await buy(eventId)
+
+  const refused = await edit(eventId, 1, '999,00')
+  assert.equal(refused.status, 409)
+  assert.match(await refused.text(), /abaixo das vagas ocupadas \(2\)\./)
+  assert.equal((await edit(eventId, 3, '150,00')).status, 303)
+  assert.equal(await availableSeatsOf(eventId), 1)
+  assert.equal((await buy(eventId)).statusCode, 303)
+  assert.equal(await availableSeatsOf(eventId), 0)
+  const prices = (await ticketsOf(eventId)).map((ticket) => ticket.price_cents)
+  assert.deepEqual(prices, [10000, 10000, 15000])
+})
+
+test('corrida: 30 compras simultâneas em lotação 5', async () => {
+  for (let round = 1; round <= 10; round++) {
+    const eventId = await newEvent({ capacity: 5 })
+    const responses = await Promise.all(Array.from({ length: 30 }, () => buyOverHttp(eventId)))
+    const count = (status: number) => responses.filter((response) => response.status === status).length
+    assert.deepEqual(
+      { accepted: count(303), soldOut: count(409), tickets: (await ticketsOf(eventId)).length },
+      { accepted: 5, soldOut: 25, tickets: 5 },
+      `evento ${round}`,
+    )
+  }
+})
+
+test('corrida: entre compra e redução de lotação simultâneas, só uma vence', async () => {
+  for (let round = 1; round <= 10; round++) {
+    const eventId = await newEvent({ capacity: 2 })
+    await buy(eventId)
+    const [purchase, reduction] = await Promise.all([
+      buyOverHttp(eventId),
+      edit(eventId, 1, '100,00'),
+    ])
+    const outcome = [purchase.status, reduction.status, (await ticketsOf(eventId)).length]
+    assert.ok(['303,409,2', '409,303,1'].includes(String(outcome)), String(outcome))
+  }
+})
+
+async function waitForLock() {
+  for (let attempt = 0; attempt < 400; attempt++) {
+    const { rows } = await t.db.query(
+      `SELECT 1 FROM pg_stat_activity
+       WHERE datname = current_database() AND wait_event_type = 'Lock'`,
+    )
+    if (rows.length > 0) return
+    await sleep(25)
+  }
+  assert.fail('a compra não esperou pela trava')
+}
+
+async function buyWhileLocked(eventId: string, change: string) {
+  const { pending, releasedAt } = await withTransaction(t.db, async (tx) => {
+    await tx.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [eventId])
+    await tx.query(change, [eventId])
+    const pending = buyOverHttp(eventId)
+    await waitForLock()
+    const { rows } = await tx.query('SELECT clock_timestamp() AS now')
+    return { pending, releasedAt: rows[0].now as Date }
+  })
+  const response = await pending
+  return { status: response.status, title: titleOf(await response.text()), releasedAt }
+}
+
+test('corrida: a última vaga ocupada durante a espera dá esgotado', async () => {
+  const eventId = await newEvent({ capacity: 1 })
+  const { status, title } = await buyWhileLocked(
+    eventId,
+    `INSERT INTO tickets (id, code, event_id, buyer_email, price_cents)
+     VALUES ('tkt_corrida', 'CORRIDA2', $1, 'x@example.com', 10000)`,
+  )
+  assert.deepEqual([status, title], [409, 'Ingressos esgotados'])
+  assert.equal((await ticketsOf(eventId)).length, 1)
+})
+
+test('corrida: evento cancelado durante a espera dá indisponível', async () => {
+  const eventId = await newEvent()
+  const { status, title } = await buyWhileLocked(
+    eventId,
+    "UPDATE events SET status = 'cancelled' WHERE id = $1",
+  )
+  assert.deepEqual([status, title], [404, 'Evento indisponível'])
+  assert.deepEqual(await ticketsOf(eventId), [])
+})
+
+test('corrida: preço mudado durante a espera é o preço pago, e o prazo conta da compra', async () => {
+  const eventId = await newEvent()
+  const { status, releasedAt } = await buyWhileLocked(
+    eventId,
+    'UPDATE events SET price_cents = 15000 WHERE id = $1',
+  )
+  assert.equal(status, 303)
+  const [ticket] = await ticketsOf(eventId)
+  assert.equal(ticket.price_cents, 15000)
+  assert.ok(ticket.created_at >= releasedAt)
 })
