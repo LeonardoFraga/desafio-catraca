@@ -29,8 +29,8 @@
       "name": "API de parceiros",
       "wave": 4,
       "folder": "docs/features/F04-api-parceiros/",
-      "status": "in_progress",
-      "latestReport": null
+      "status": "done",
+      "latestReport": "docs/features/F04-api-parceiros/reports/r1.md"
     },
     {
       "id": "F05",
