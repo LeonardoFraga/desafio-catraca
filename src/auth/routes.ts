@@ -1,14 +1,12 @@
 import type { FastifyInstance, FastifyReply } from 'fastify'
-import pg from 'pg'
 import { formField } from '../web/forms.ts'
-import { html } from '../web/html.ts'
+import { html, type Html } from '../web/html.ts'
 import { sendPage } from '../web/pages.ts'
 import { parseEmail } from './email.ts'
 import { currentUser, requireRole, type User } from './guards.ts'
 import { hashPassword, verifyPassword } from './password.ts'
 import { closeSession, openSession } from './session.ts'
 
-const UNIQUE_VIOLATION = '23505'
 const roleLabels = { organizer: 'Organizador', participant: 'Participante' }
 
 interface FormState {
@@ -18,31 +16,27 @@ interface FormState {
   error?: string
 }
 
-function sendSignUp(reply: FastifyReply, { name = '', email = '', status, error }: FormState = {}) {
+function sendForm(reply: FastifyReply, title: string, action: string, state: FormState, extra?: Html) {
   return sendPage(reply, {
-    title: 'Criar conta',
-    status,
-    body: html`${error && html`<p role="alert">${error}</p>`}
-<form method="post" action="/cadastro" novalidate>
-<label>Nome <input name="name" value="${name}"></label>
-<label>E-mail <input name="email" type="email" value="${email}"></label>
+    title,
+    status: state.status,
+    body: html`${state.error && html`<p role="alert">${state.error}</p>`}
+<form method="post" action="${action}" novalidate>
+${extra}
+<label>E-mail <input name="email" type="email" value="${state.email}"></label>
 <label>Senha <input name="password" type="password"></label>
-<button>Criar conta</button>
+<button>${title}</button>
 </form>`,
   })
 }
 
-function sendSignIn(reply: FastifyReply, { email = '', status, error }: FormState = {}) {
-  return sendPage(reply, {
-    title: 'Entrar',
-    status,
-    body: html`${error && html`<p role="alert">${error}</p>`}
-<form method="post" action="/entrar" novalidate>
-<label>E-mail <input name="email" type="email" value="${email}"></label>
-<label>Senha <input name="password" type="password"></label>
-<button>Entrar</button>
-</form>`,
-  })
+function sendSignUp(reply: FastifyReply, state: FormState = {}) {
+  const nameField = html`<label>Nome <input name="name" value="${state.name}"></label>`
+  return sendForm(reply, 'Criar conta', '/cadastro', state, nameField)
+}
+
+function sendSignIn(reply: FastifyReply, state: FormState = {}) {
+  return sendForm(reply, 'Entrar', '/entrar', state)
 }
 
 export async function authRoutes(app: FastifyInstance): Promise<void> {
@@ -59,22 +53,16 @@ export async function authRoutes(app: FastifyInstance): Promise<void> {
     const email = parseEmail(typedEmail)
     if (!email) return reject(422, 'E-mail inválido.')
 
-    let userId: number
-    try {
-      const { rows } = await app.db.query(
-        `INSERT INTO users (name, email, password_hash, role)
-         VALUES ($1, $2, $3, 'participant') RETURNING id`,
-        [name, email, await hashPassword(password)],
-      )
-      userId = rows[0].id
-    } catch (error) {
-      if (error instanceof pg.DatabaseError && error.code === UNIQUE_VIOLATION) {
-        return reject(409, 'Já existe uma conta com este e-mail.')
-      }
-      throw error
-    }
+    const { rows } = await app.db.query<Pick<User, 'id'>>(
+      `INSERT INTO users (name, email, password_hash, role)
+       VALUES ($1, $2, $3, 'participant')
+       ON CONFLICT (email) DO NOTHING RETURNING id`,
+      [name, email, await hashPassword(password)],
+    )
+    const account = rows[0]
+    if (!account) return reject(409, 'Já existe uma conta com este e-mail.')
 
-    await openSession(request, reply, userId)
+    await openSession(request, reply, account.id)
     return reply.redirect('/', 303)
   })
 

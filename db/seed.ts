@@ -8,12 +8,13 @@ const accounts = [
 ]
 
 export async function seed(db: Db): Promise<void> {
-  for (const { name, email, password, role } of accounts) {
+  const hashes = await Promise.all(accounts.map(({ password }) => hashPassword(password)))
+  for (const [index, { name, email, role }] of accounts.entries()) {
     await db.query(
       `INSERT INTO users (name, email, password_hash, role) VALUES ($1, $2, $3, $4)
        ON CONFLICT (email) DO UPDATE
        SET name = excluded.name, password_hash = excluded.password_hash, role = excluded.role`,
-      [name, email, await hashPassword(password), role],
+      [name, email, hashes[index], role],
     )
   }
 }

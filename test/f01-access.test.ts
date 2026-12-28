@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
-import { startTestApp, type TestApp } from './helpers.ts'
+import { sessionCookie, startTestApp, type TestApp } from './helpers.ts'
 
 let t: TestApp
 let organizer: string
@@ -30,7 +30,7 @@ test('F01-AC5: cada conta da seed entra com o próprio papel e destino', async (
       payload: { email, password },
     })
     assert.equal(response.headers.location, destination)
-    const page = await open('/conta', await t.login(email, password))
+    const page = await open('/conta', sessionCookie(response))
     assert.ok(page.body.includes(`<dt>Papel</dt><dd>${role}</dd>`), email)
   }
 })

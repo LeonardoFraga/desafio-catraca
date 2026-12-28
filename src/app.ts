@@ -52,7 +52,7 @@ export async function buildApp(
   config: Config,
   options: { logger?: boolean } = {},
 ): Promise<FastifyInstance> {
-  const app = Fastify({ logger: options.logger ?? false })
+  const app = Fastify(options)
   const db = createPool(config.databaseUrl)
   db.on('error', (error) => app.log.error(error))
   app.addHook('onClose', () => db.end())
