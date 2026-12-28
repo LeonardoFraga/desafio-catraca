@@ -1,5 +1,6 @@
 import type { FastifyReply } from 'fastify'
 import { cancellationSection } from '../cancellation/section.ts'
+import { checkinNotice, checkinSection } from '../checkin/section.ts'
 import { panelSection } from '../panel/section.ts'
 import { html, type Html } from '../web/html.ts'
 import { sendNotFound, sendPage } from '../web/pages.ts'
@@ -37,7 +38,7 @@ export async function sendEventPage(
   return sendPage(reply, {
     title: event.name,
     status: options.status,
-    body: html`${options.notice}
+    body: html`${options.notice ?? checkinNotice(reply.request.query)}
 <dl>
 <dt>Situação</dt><dd>${statusLabels[event.status]}</dd>
 <dt>Início</dt><dd>${formatDateTime(event.startsAt)}</dd>
@@ -47,6 +48,7 @@ export async function sendEventPage(
 </dl>
 ${event.status === 'draft' && publishForm(event.id)}
 ${cancellationSection(event)}
+${checkinSection(event.id)}
 ${await panelSection(reply.server.db, event.id)}
 ${event.status !== 'cancelled' && editSection(event, options.typed)}`,
   })

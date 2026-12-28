@@ -15,6 +15,7 @@ import { rejectForeignOrigin, type User } from './auth/guards.ts'
 import { authRoutes } from './auth/routes.ts'
 import { loadUser } from './auth/session.ts'
 import { cancellationRoutes } from './cancellation/routes.ts'
+import { checkinRoutes } from './checkin/routes.ts'
 import type { Config } from './config.ts'
 import { eventRoutes } from './events/routes.ts'
 import { gatewayWorker } from './gateway/worker.ts'
@@ -94,6 +95,7 @@ export async function buildApp(
     web.register(eventRoutes)
     web.register(purchaseRoutes)
     web.register(cancellationRoutes)
+    web.register(checkinRoutes)
   })
   app.register(partnerRoutes, { prefix: '/api/partner' })
   app.register(gatewayWorker)
