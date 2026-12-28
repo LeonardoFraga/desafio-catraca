@@ -1,0 +1,70 @@
+import cookie from '@fastify/cookie'
+import formbody from '@fastify/formbody'
+import Fastify, { type FastifyError, type FastifyInstance } from 'fastify'
+import type pg from 'pg'
+import { migrate } from '../db/migrate.ts'
+import { createPool } from '../db/pool.ts'
+import { seed } from '../db/seed.ts'
+import type { User } from './auth/guards.ts'
+import type { Config } from './config.ts'
+import { type NavLink, sendBadRequest, sendError, sendNotFound } from './web/pages.ts'
+import { provisionalRoutes } from './web/provisional.ts'
+
+declare module 'fastify' {
+  interface FastifyInstance {
+    db: pg.Pool
+    config: Config
+    nav: NavLink[]
+  }
+  interface FastifyRequest {
+    user: User | null
+  }
+}
+
+const nav: NavLink[] = [
+  { href: '/', label: 'Eventos', for: ['visitor', 'participant', 'organizer'] },
+  { href: '/entrar', label: 'Entrar', for: ['visitor'] },
+  { href: '/cadastro', label: 'Criar conta', for: ['visitor'] },
+  { href: '/organizador', label: 'Área do organizador', for: ['organizer'] },
+  { href: '/conta', label: 'Minha conta', for: ['participant', 'organizer'] },
+]
+
+const INVALID_TEXT_FOR_DATABASE = '22021'
+
+async function setupWeb(web: FastifyInstance): Promise<void> {
+  web.decorateRequest('user', null)
+  await web.register(cookie)
+  await web.register(formbody)
+  web.setNotFoundHandler((_request, reply) => sendNotFound(reply))
+  web.setErrorHandler<FastifyError>((error, request, reply) => {
+    const status = error.code === INVALID_TEXT_FOR_DATABASE ? 400 : (error.statusCode ?? 500)
+    if (status >= 400 && status < 500) return sendBadRequest(reply, status)
+    request.log.error(error)
+    return sendError(reply, 500, 'Algo deu errado', 'Tente de novo em alguns instantes.')
+  })
+}
+
+export async function buildApp(
+  config: Config,
+  options: { logger?: boolean } = {},
+): Promise<FastifyInstance> {
+  const app = Fastify({ logger: options.logger ?? false })
+  const db = createPool(config.databaseUrl)
+  db.on('error', (error) => app.log.error(error))
+  app.addHook('onClose', () => db.end())
+  app.decorate('db', db)
+  app.decorate('config', config)
+  app.decorate('nav', nav)
+
+  await migrate(db)
+  await seed(db)
+
+  app.get('/health', { logLevel: 'warn' }, async () => 'ok')
+
+  app.register(async (web) => {
+    await setupWeb(web)
+    web.register(provisionalRoutes)
+  })
+
+  return app
+}
