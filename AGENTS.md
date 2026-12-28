@@ -118,6 +118,6 @@ Depois de um merge, a feature integrada passa a `done` e as que começam em segu
 | Estado | `docs/state.json` | Existe |
 | Spec, plano e contrato | `docs/features/FNN-nome/spec.md`, `plan.md` e `contract.md` | Criados no início de cada feature |
 | Relatórios | `docs/features/FNN-nome/reports/rN.md` | Criados a cada avaliação |
-| README | `README.md` | Existe: como rodar, endereços, credenciais e chave de parceiro |
+| README | `README.md` | Existe: como rodar, endereços, credenciais, mapa com os PRs e decisões |
 
 O nome exato da pasta de cada feature está em `docs/state.json`.
