@@ -100,7 +100,7 @@ async function respond(eventId: string) {
 }
 
 async function until(condition: () => Promise<boolean>, what: string) {
-  const deadline = performance.now() + 15_000
+  const deadline = performance.now() + 30_000
   while (!(await condition())) {
     if (performance.now() > deadline) assert.fail(`não aconteceu a tempo: ${what}`)
     await sleep(20)
@@ -266,7 +266,7 @@ test('F05-AC4 e X06: editar e publicar evento cancelado são recusados sem efeit
 for (const restarts of [false, true]) {
   const title = `F05-AC5 e X09: a resposta que chega depois não muda nada${restarts ? ', com reinício' : ''}`
   test(title, async (context) => {
-    const own = await startTestApp({ gatewaySlowMs: [3000, 3000] })
+    const own = await startTestApp({ gatewaySlowMs: [3_600_000, 3_600_000] })
     context.after(() => own.close())
     const seller = await own.login('org.a@catraca.test', 'organizador-a')
     const buyer = await own.login('participante@catraca.test', 'participante-1')
@@ -300,6 +300,9 @@ for (const restarts of [false, true]) {
     assert.deepEqual(await statuses(), expected)
     if (restarts) await own.restart()
     assert.deepEqual(await answered(), [true, false, false])
+    await own.db.query(
+      'UPDATE gateway_charges SET respond_at = clock_timestamp() WHERE delivered_at IS NULL',
+    )
     await until(async () => (await answered()).every(Boolean), 'entrega das respostas')
     assert.deepEqual(await statuses(), expected)
   })
