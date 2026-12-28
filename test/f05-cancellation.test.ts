@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
 import { cancelEvent } from '../src/cancellation/cancel.ts'
-import { createEvent } from '../src/events/events.ts'
+import { createEvent, findEventWithSeats } from '../src/events/events.ts'
+import { deliverCharge } from '../src/gateway/charges.ts'
 import { generateCode } from '../src/purchases/purchase.ts'
 import { startTestApp, type TestApp } from './helpers.ts'
 
@@ -28,8 +29,18 @@ function open(url: string, cookie = '') {
   return t.app.inject({ url, headers: { cookie } })
 }
 
-async function send(url: string, cookie: string, headers: Record<string, string> = {}) {
-  const response = await t.app.inject({ method: 'POST', url, headers: { cookie, ...headers } })
+async function send(
+  url: string,
+  cookie: string,
+  fields: Record<string, string> = {},
+  headers: Record<string, string> = {},
+) {
+  const response = await t.app.inject({
+    method: 'POST',
+    url,
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded', ...headers },
+    payload: new URLSearchParams(fields).toString(),
+  })
   const { statusCode, headers: { location }, body } = response
   return { ...outcomeOf(statusCode, body), location, body }
 }
@@ -65,6 +76,24 @@ async function addTicket(eventId: string, status: string, checkedInAt: Date | nu
      SELECT id, 'approved', now() + interval '1 hour' FROM ticket`,
     [`tkt_${code}`, code, eventId, status, checkedInAt],
   )
+}
+
+const edition = {
+  name: 'Editado',
+  startsAt: '2036-01-02T20:00',
+  venue: 'Outro bar',
+  capacity: '50',
+  price: '150,00',
+}
+
+function buy(eventId: string, cardNumber: string) {
+  return send(`/eventos/${eventId}/comprar`, participant, { cardNumber })
+}
+
+async function respond(eventId: string) {
+  for (const { id, outcome } of await ticketsOf(eventId)) {
+    await deliverCharge(t.db, { ticketId: id, eventId, outcome })
+  }
 }
 
 async function storedEvent(eventId: string) {
@@ -159,7 +188,7 @@ test('F05-AC8 e X06: só o dono cancela, e quem não é não recebe dado do even
     assert.doesNotMatch(refused.body, /Jazz no Porão/)
   }
   assert.deepEqual(await send(url, otherOrganizer), missing)
-  assert.equal((await send(url, organizer, { origin: 'http://malicioso.example' })).status, 403)
+  assert.equal((await send(url, organizer, {}, { origin: 'http://malicioso.example' })).status, 403)
   assert.equal((await open(url, organizer)).statusCode, 404)
   assert.deepEqual(await snapshot(eventId), before)
 })
@@ -189,5 +218,46 @@ test('F05-AC1 e AC4: a gestão só oferece o cancelamento em evento publicado', 
     assert.match(cancelled, /<dt>Vagas disponíveis<\/dt><dd>0<\/dd>/)
     assert.deepEqual(buttonsOf(cancelled), ['Sair'])
     assert.doesNotMatch(cancelled, /Evento cancelado/)
+  }
+})
+
+test('F05-AC2, AC6, AC7 e X06: fora da vitrine, sem compra, e os ingressos seguem na conta', async () => {
+  const name = 'Festival da Lapa'
+  const eventId = await newEvent('published', name)
+  const onSale = async () => (await open('/')).body.includes(`id="${eventId}"`)
+  const myStatuses = async () => {
+    const { body } = await open('/meus-ingressos', participant)
+    return [...body.matchAll(new RegExp(`<td>${name}</td><td>(.*?)</td>`, 'g'))].map(([, status]) => status)
+  }
+  await buy(eventId, '4000000000000001')
+  await buy(eventId, '4000000000000002')
+  await respond(eventId)
+  await buy(eventId, '4000000000000003')
+  assert.deepEqual(await myStatuses(), ['pendente', 'recusado', 'confirmado'])
+  assert.equal(await onSale(), true)
+
+  assert.equal((await send(`${manage(eventId)}/cancelar`, organizer)).status, 303)
+  assert.equal(await onSale(), false)
+  assert.deepEqual(await myStatuses(), ['cancelado', 'recusado', 'estornado'])
+  assert.equal((await findEventWithSeats(t.db, eventId))?.availableSeats, 0)
+
+  const before = await snapshot(eventId)
+  const refused = await buy(eventId, '4000000000000001')
+  assert.deepEqual([refused.status, refused.title], [404, 'Evento indisponível'])
+  assert.deepEqual(await snapshot(eventId), before)
+})
+
+test('F05-AC4 e X06: editar e publicar evento cancelado são recusados sem efeito', async () => {
+  const eventId = await newEvent()
+  await addTicket(eventId, 'confirmed')
+  await send(`${manage(eventId)}/cancelar`, organizer)
+  const before = await snapshot(eventId)
+  for (const [url, message] of [
+    [manage(eventId), 'Este evento foi cancelado e não pode mais ser editado.'],
+    [`${manage(eventId)}/publicar`, 'Este evento foi cancelado e não pode ser publicado.'],
+  ] as const) {
+    const { status, title, alert } = await send(url, organizer, edition)
+    assert.deepEqual({ status, title, alert }, { status: 409, title: 'Jazz no Porão', alert: message })
+    assert.deepEqual(await snapshot(eventId), before)
   }
 })
