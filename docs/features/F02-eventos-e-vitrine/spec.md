@@ -122,7 +122,7 @@ A conversão junta reais e centavos como inteiros; não usa `parseFloat`.
 
 **Datas.** O fuso é sempre o de São Paulo, qualquer que seja o do container ou do navegador.
 
-- Leitura: `new Date('AAAA-MM-DDTHH:MM:00-03:00')`. Toda data aceita está no futuro, e São Paulo não tem horário de verão, então o deslocamento é sempre `-03:00`. O JavaScript aceita `2035-02-30` e o empurra para março. Por isso, a data lida é reescrita no formato do campo e precisa sair igual à enviada.
+- Leitura: `new Date('AAAA-MM-DDTHH:MM:00-03:00')`. Toda data aceita está no futuro, e São Paulo não tem horário de verão, então o deslocamento é sempre `-03:00`. O JavaScript aceita `2035-02-30` e o empurra para março. Por isso, a existência da data é conferida no calendário em UTC: lida como UTC, ela precisa sair igual à enviada. Conferir no fuso de São Paulo recusaria datas antigas de horário de verão com a mensagem errada.
 - Escrita para tela (`05/12/2026, 21:00`) e para o campo (`2026-12-05T21:00`): `Intl.DateTimeFormat` com `timeZone: 'America/Sao_Paulo'` e `hourCycle: 'h23'`.
 
 Salvar o formulário de edição sem mexer em nada não altera nenhum valor.
