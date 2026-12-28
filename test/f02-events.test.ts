@@ -22,14 +22,48 @@ const valid = {
 
 let t: TestApp
 let organizerId: number
+let organizerA: string
+let organizerB: string
+let participant: string
 
 before(async () => {
   t = await startTestApp()
   const { rows } = await t.db.query("SELECT id FROM users WHERE email = 'org.a@catraca.test'")
   organizerId = rows[0].id
+  organizerA = await t.login('org.a@catraca.test', 'organizador-a')
+  organizerB = await t.login('org.b@catraca.test', 'organizador-b')
+  participant = await t.login('participante@catraca.test', 'participante-1')
 })
 
 after(() => t.close())
+
+const manage = (id: string) => `/organizador/eventos/${id}`
+const missing = manage('evt_0000000000000000')
+
+function open(url: string, cookie = '') {
+  return t.app.inject({ url, headers: { cookie } })
+}
+
+function send(url: string, cookie = '', fields: Record<string, string> = {}) {
+  return t.app.inject({
+    method: 'POST',
+    url,
+    headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' },
+    payload: new URLSearchParams(fields).toString(),
+  })
+}
+
+const alertOf = (body: string) => /<p role="alert">(.*)<\/p>/.exec(body)?.[1]
+
+function summaryOf(body: string) {
+  const pairs = body.matchAll(/<dt>(.*)<\/dt><dd>(.*)<\/dd>/g)
+  return Object.fromEntries([...pairs].map(([, label, value]) => [label, value]))
+}
+
+async function stored(id: string) {
+  const { rows } = await t.db.query('SELECT * FROM events WHERE id = $1', [id])
+  return rows[0]
+}
 
 async function newEvent(changes: { name?: string; capacity?: number; status?: string } = {}) {
   const id = await createEvent(t.db, organizerId, {
@@ -86,4 +120,112 @@ test('a trava devolve o evento, ou null se ele não existe', async () => {
     })
     assert.equal(await lockEvent(tx, 'evt_0000000000000000'), null)
   })
+})
+
+test('F02-AC1: o evento nasce rascunho do organizador logado e abre na gestão', async () => {
+  const empty = await open('/organizador', organizerB)
+  assert.match(empty.body, /Você ainda não tem eventos\./)
+
+  const response = await send('/organizador/eventos/novo', organizerA, {
+    ...valid,
+    name: 'Criado pela tela',
+    status: 'published',
+    organizerId: '999',
+  })
+  assert.equal(response.statusCode, 303)
+  const location = response.headers.location as string
+  assert.match(location, /^\/organizador\/eventos\/evt_[0-9a-f]{16}$/)
+
+  const event = await stored(location.split('/').at(-1) as string)
+  assert.equal(event.organizer_id, organizerId)
+  assert.equal(event.status, 'draft')
+  assert.equal(event.starts_at.toISOString(), '2035-06-11T00:00:00.000Z')
+  assert.deepEqual([event.venue, event.capacity, event.price_cents], ['Bar do Zé', 5, 10000])
+
+  const page = await open(location, organizerA)
+  assert.equal(page.statusCode, 200)
+  assert.match(page.body, /<h1>Criado pela tela<\/h1>/)
+  assert.deepEqual(summaryOf(page.body), {
+    Situação: 'Rascunho',
+    Início: '10/06/2035, 21:00',
+    Local: 'Bar do Zé',
+    Lotação: '5',
+    Preço: 'R$ 100,00',
+    'Vagas disponíveis': '5',
+  })
+
+  const list = await open('/organizador', organizerA)
+  assert.ok(list.body.includes(`<a href="${location}">Criado pela tela</a>`))
+})
+
+test('F02-AC2 e AC3: criação inválida responde 422, devolve o digitado e não grava', async () => {
+  const count = async () => (await t.db.query('SELECT count(*) AS total FROM events')).rows[0].total
+  const total = await count()
+  for (const [changes, message] of [
+    [{ venue: ' ' }, /^Preencha/],
+    [{ capacity: '1.5' }, /^A lotação/],
+    [{ price: '0' }, /^O preço/],
+    [{ startsAt: '2020-01-01T10:00' }, /^O início/],
+    [{ startsAt: '2035-02-30T10:00' }, /^Data e hora/],
+  ] as const) {
+    const fields = { ...valid, name: '<i>"Digitado"</i>', ...changes }
+    const response = await send('/organizador/eventos/novo', organizerA, fields)
+    assert.equal(response.statusCode, 422)
+    assert.match(alertOf(response.body) ?? '', message)
+    assert.ok(response.body.includes('value="&lt;i&gt;&quot;Digitado&quot;&lt;/i&gt;"'))
+  }
+  assert.equal((await send('/organizador/eventos/novo', organizerA)).statusCode, 422)
+  assert.equal(await count(), total)
+})
+
+test('F02-AC8 e X01: evento alheio não aparece na lista e responde igual a inexistente', async () => {
+  const id = await newEvent({ name: 'Segredo de A' })
+  assert.match((await open('/organizador', organizerA)).body, /Segredo de A/)
+  assert.doesNotMatch((await open('/organizador', organizerB)).body, /Segredo de A/)
+
+  const before = await stored(id)
+  const reference = await open(missing, organizerB)
+  assert.equal(reference.statusCode, 404)
+  assert.match(reference.body, /<h1>Página não encontrada<\/h1>/)
+  const { date: _, ...headers } = reference.headers
+
+  for (const response of [
+    await open(manage(id), organizerB),
+    await send(manage(id), organizerB, { ...valid, name: 'Invadido' }),
+    await send(missing, organizerB, valid),
+    await send(`${manage(id)}/publicar`, organizerB),
+    await send(`${missing}/publicar`, organizerB),
+    await open(manage('x'.repeat(101)), organizerB),
+    await send(`${manage('x'.repeat(5000))}/publicar`, organizerB),
+  ]) {
+    const { date: _, ...actual } = response.headers
+    assert.equal(response.statusCode, 404)
+    assert.equal(response.body, reference.body)
+    assert.deepEqual(actual, headers)
+  }
+  assert.deepEqual(await stored(id), before)
+})
+
+test('F02-AC9 e X01: participante e visitante são recusados sem dado nem efeito', async () => {
+  const id = await newEvent({ name: 'Reservado' })
+  const before = await stored(id)
+  for (const event of [manage(id), missing, manage('x'.repeat(101))]) {
+    for (const [cookie, status] of [[participant, 403], ['', 303]] as const) {
+      for (const response of [
+        await open(event, cookie),
+      ]) {
+        assert.equal(response.statusCode, status)
+        assert.doesNotMatch(response.body, /Reservado|100,00/)
+        if (status === 303) assert.equal(response.headers.location, '/entrar')
+      }
+    }
+  }
+  for (const [cookie, status] of [[participant, 403], ['', 303]] as const) {
+    assert.equal((await open('/organizador/eventos/novo', cookie)).statusCode, status)
+    const response = await send('/organizador/eventos/novo', cookie, { ...valid, name: 'Invadido' })
+    assert.equal(response.statusCode, status)
+  }
+  assert.deepEqual(await stored(id), before)
+  const { rows } = await t.db.query("SELECT id FROM events WHERE name = 'Invadido'")
+  assert.deepEqual(rows, [])
 })
