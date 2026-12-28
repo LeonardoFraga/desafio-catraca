@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { after, before, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { cancelEvent } from '../src/cancellation/cancel.ts'
 import { createEvent, findEventWithSeats } from '../src/events/events.ts'
 import { deliverCharge } from '../src/gateway/charges.ts'
@@ -93,6 +94,14 @@ function buy(eventId: string, cardNumber: string) {
 async function respond(eventId: string) {
   for (const { id, outcome } of await ticketsOf(eventId)) {
     await deliverCharge(t.db, { ticketId: id, eventId, outcome })
+  }
+}
+
+async function until(condition: () => Promise<boolean>, what: string) {
+  const deadline = performance.now() + 15_000
+  while (!(await condition())) {
+    if (performance.now() > deadline) assert.fail(`não aconteceu a tempo: ${what}`)
+    await sleep(20)
   }
 }
 
@@ -261,3 +270,46 @@ test('F05-AC4 e X06: editar e publicar evento cancelado são recusados sem efeit
     assert.deepEqual(await snapshot(eventId), before)
   }
 })
+
+for (const restarts of [false, true]) {
+  const title = `F05-AC5 e X09: a resposta que chega depois não muda nada${restarts ? ', com reinício' : ''}`
+  test(title, async (context) => {
+    const own = await startTestApp({ gatewaySlowMs: [3000, 3000] })
+    context.after(() => own.close())
+    const seller = await own.login('org.a@catraca.test', 'organizador-a')
+    const buyer = await own.login('participante@catraca.test', 'participante-1')
+    const post = (url: string, cookie: string, payload = {}) =>
+      own.app.inject({ method: 'POST', url, headers: { cookie }, payload })
+    const created = await post('/organizador/eventos/novo', seller, edition)
+    const url = String(created.headers.location)
+    await post(`${url}/publicar`, seller)
+    const purchase = async (ending: string) => {
+      const { statusCode } = await post(`/eventos/${url.split('/').at(-1)}/comprar`, buyer, {
+        cardNumber: `400000000000${ending}`,
+      })
+      assert.equal(statusCode, 303)
+    }
+    const read = async () => {
+      const { rows } = await own.db.query(
+        `SELECT status, delivered_at AS "deliveredAt"
+         FROM tickets JOIN gateway_charges ON ticket_id = id ORDER BY created_at`,
+      )
+      return { statuses: rows.map(({ status }) => status), delivered: rows.map(({ deliveredAt }) => deliveredAt) }
+    }
+
+    await purchase('0001')
+    await until(async () => (await read()).statuses[0] === 'confirmed', 'primeira confirmação')
+    await purchase('0003')
+    await purchase('0004')
+    assert.equal((await post(`${url}/cancelar`, seller)).statusCode, 303)
+
+    const expected = ['refunded', 'cancelled', 'cancelled']
+    const cancelled = await read()
+    assert.deepEqual(cancelled.statuses, expected)
+    assert.deepEqual(cancelled.delivered.slice(1), [null, null])
+
+    if (restarts) await own.restart()
+    await until(async () => (await read()).delivered.every(Boolean), 'entrega das respostas')
+    assert.deepEqual((await read()).statuses, expected)
+  })
+}
