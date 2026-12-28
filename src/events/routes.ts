@@ -3,7 +3,7 @@ import { currentUser, requireRole } from '../auth/guards.ts'
 import { html } from '../web/html.ts'
 import { sendPage } from '../web/pages.ts'
 import { currentEvent, requireEventOwner } from './access.ts'
-import { createEvent, listOwnEvents, publishEvent } from './events.ts'
+import { createEvent, listOwnEvents, publishEvent, updateEvent } from './events.ts'
 import { alertMessage, eventForm, parseEvent, readEventForm, type TypedEvent } from './form.ts'
 import { formatDateTime } from './format.ts'
 import { eventUrl, sendEventPage, statusLabels } from './page.ts'
@@ -58,6 +58,23 @@ ${events.length > 0 ? table : html`<p>Você ainda não tem eventos.</p>`}`,
 
   app.get('/organizador/eventos/:eventId', { onRequest: requireEventOwner }, (request, reply) =>
     sendEventPage(reply, currentEvent(request).id),
+  )
+
+  app.post(
+    '/organizador/eventos/:eventId',
+    { onRequest: requireEventOwner },
+    async (request, reply) => {
+      const { id } = currentEvent(request)
+      const typed = readEventForm(request.body)
+      const reject = (status: number, message: string) =>
+        sendEventPage(reply, id, { status, notice: alertMessage(message), typed })
+
+      const { input, error } = parseEvent(typed)
+      if (!input) return reject(422, error)
+      const refusal = await updateEvent(app.db, id, input)
+      if (refusal) return reject(409, refusal)
+      return reply.redirect(eventUrl(id), 303)
+    },
   )
 
   app.post(

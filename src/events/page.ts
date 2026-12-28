@@ -1,7 +1,8 @@
 import type { FastifyReply } from 'fastify'
 import { html, type Html } from '../web/html.ts'
 import { sendNotFound, sendPage } from '../web/pages.ts'
-import { type EventStatus, findEventWithSeats } from './events.ts'
+import { type Event, type EventStatus, findEventWithSeats } from './events.ts'
+import { eventForm, toTypedEvent, type TypedEvent } from './form.ts'
 import { formatDateTime, formatReais } from './format.ts'
 
 export const statusLabels: Record<EventStatus, string> = {
@@ -18,10 +19,15 @@ function publishForm(eventId: string): Html {
   return html`<form method="post" action="${eventUrl(eventId)}/publicar"><button>Publicar evento</button></form>`
 }
 
+function editSection(event: Event, typed: TypedEvent = toTypedEvent(event)): Html {
+  return html`<h2>Editar evento</h2>
+${eventForm(eventUrl(event.id), 'Salvar alterações', typed)}`
+}
+
 export async function sendEventPage(
   reply: FastifyReply,
   eventId: string,
-  options: { status?: number; notice?: Html } = {},
+  options: { status?: number; notice?: Html; typed?: TypedEvent } = {},
 ): Promise<FastifyReply> {
   const event = await findEventWithSeats(reply.server.db, eventId)
   if (!event) return sendNotFound(reply)
@@ -38,6 +44,7 @@ export async function sendEventPage(
 <dt>Preço</dt><dd>${formatReais(event.priceCents)}</dd>
 <dt>Vagas disponíveis</dt><dd>${event.availableSeats}</dd>
 </dl>
-${event.status === 'draft' && publishForm(event.id)}`,
+${event.status === 'draft' && publishForm(event.id)}
+${event.status !== 'cancelled' && editSection(event, options.typed)}`,
   })
 }

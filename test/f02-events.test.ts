@@ -222,6 +222,7 @@ test('F02-AC9 e X01: participante e visitante são recusados sem dado nem efeito
     for (const [cookie, status] of [[participant, 403], ['', 303]] as const) {
       for (const response of [
         await open(event, cookie),
+        await send(event, cookie, valid),
         await send(`${event}/publicar`, cookie),
       ]) {
         assert.equal(response.statusCode, status)
@@ -299,4 +300,99 @@ test('evento cancelado sai da vitrine e não volta a ser publicado', async () =>
   assert.equal(summaryOf(response.body).Situação, 'Cancelado')
   assert.equal(summaryOf(response.body)['Vagas disponíveis'], '0')
   assert.doesNotMatch(response.body, /Publicar evento/)
+})
+
+function typedValues(body: string) {
+  const inputs = body.matchAll(/<input name="(\w+)"[^>]* value="([^"]*)">/g)
+  return Object.fromEntries([...inputs].map(([, name, value]) => [name, value]))
+}
+
+test('F02-AC5: o dono edita pela URL de gestão, e salvar sem mexer não muda nada', async () => {
+  const id = await newEvent({ status: 'published' })
+  const original = await stored(id)
+  const page = await open(manage(id), organizerA)
+  assert.deepEqual(typedValues(page.body), valid)
+
+  const same = await send(manage(id), organizerA, typedValues(page.body))
+  assert.equal(same.statusCode, 303)
+  assert.equal(same.headers.location, manage(id))
+  assert.deepEqual(await stored(id), original)
+
+  const response = await send(manage(id), organizerA, {
+    name: 'Jazz & <b>Blues</b>',
+    startsAt: '2035-07-01T00:30',
+    venue: 'Casa Nova',
+    capacity: '6',
+    price: '1.234,56',
+    status: 'cancelled',
+  })
+  assert.equal(response.statusCode, 303)
+  assert.deepEqual(await stored(id), {
+    ...original,
+    name: 'Jazz & <b>Blues</b>',
+    starts_at: new Date('2035-07-01T03:30:00Z'),
+    venue: 'Casa Nova',
+    capacity: 6,
+    price_cents: 123456,
+  })
+  const item = (await storefrontItem(id)) ?? ''
+  assert.match(item, /<h2>Jazz &amp; &lt;b&gt;Blues&lt;\/b&gt;<\/h2>/)
+  assert.equal(summaryOf(item).Início, '01/07/2035, 00:30')
+})
+
+test('F02-AC2 e AC3: edição inválida não salva nada e devolve o digitado', async () => {
+  const id = await newEvent()
+  const original = await stored(id)
+  for (const [changes, message] of [
+    [{ venue: '' }, /^Preencha/],
+    [{ capacity: '0' }, /^A lotação/],
+    [{ capacity: '1.5' }, /^A lotação/],
+    [{ price: '-5' }, /^O preço/],
+    [{ startsAt: '2020-01-01T10:00' }, /^O início/],
+  ] as const) {
+    const typed = { ...valid, name: 'Outro', price: '9', ...changes }
+    const response = await send(manage(id), organizerA, typed)
+    assert.equal(response.statusCode, 422)
+    assert.match(alertOf(response.body) ?? '', message)
+    assert.deepEqual(typedValues(response.body), typed)
+    assert.match(response.body, /<h1>Jazz no Porão<\/h1>/)
+    assert.equal(summaryOf(response.body).Preço, 'R$ 100,00')
+    assert.deepEqual(await stored(id), original)
+  }
+})
+
+test('F02-AC6: a lotação desce até as vagas ocupadas, não abaixo, e pode subir', async () => {
+  const id = await newEvent({ capacity: 10, status: 'published' })
+  await addTickets(id, 'pending', 'confirmed', 'confirmed', 'declined', 'cancelled', 'refunded')
+  const original = await stored(id)
+
+  const typed = { ...valid, name: 'Não salvar', venue: 'Outro', capacity: '2', price: '999,00' }
+  const refused = await send(manage(id), organizerA, typed)
+  assert.equal(refused.statusCode, 409)
+  assert.equal(
+    alertOf(refused.body),
+    'A lotação não pode ficar abaixo das vagas ocupadas (3).',
+  )
+  assert.deepEqual(typedValues(refused.body), typed)
+  assert.deepEqual(await stored(id), original)
+
+  for (const [capacity, seats] of [['3', '0'], ['4', '1']] as const) {
+    assert.equal((await send(manage(id), organizerA, { ...valid, capacity })).statusCode, 303)
+    const page = await open(manage(id), organizerA)
+    assert.equal(summaryOf(page.body)['Vagas disponíveis'], seats)
+  }
+})
+
+test('evento cancelado não mostra formulário e recusa edição', async () => {
+  const id = await newEvent({ status: 'cancelled' })
+  const original = await stored(id)
+  const page = await open(manage(id), organizerA)
+  assert.equal(page.statusCode, 200)
+  assert.doesNotMatch(page.body, /Editar evento|Salvar alterações|Publicar evento|name="price"/)
+
+  const response = await send(manage(id), organizerA, { ...valid, capacity: '50' })
+  assert.equal(response.statusCode, 409)
+  assert.equal(alertOf(response.body), 'Este evento foi cancelado e não pode mais ser editado.')
+  assert.doesNotMatch(response.body, /Salvar alterações/)
+  assert.deepEqual(await stored(id), original)
 })

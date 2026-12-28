@@ -99,6 +99,30 @@ export async function createEvent(db: Db, organizerId: number, input: EventInput
   return id
 }
 
+// devolve o motivo da recusa, ou null se salvou
+export function updateEvent(
+  pool: pg.Pool,
+  eventId: string,
+  input: EventInput,
+): Promise<string | null> {
+  return withTransaction(pool, async (tx) => {
+    const event = await lockEvent(tx, eventId)
+    if (event?.status === 'cancelled') {
+      return 'Este evento foi cancelado e não pode mais ser editado.'
+    }
+    const occupied = await countOccupiedSeats(tx, eventId)
+    if (input.capacity < occupied) {
+      return `A lotação não pode ficar abaixo das vagas ocupadas (${occupied}).`
+    }
+    await tx.query(
+      `UPDATE events SET name = $2, venue = $3, starts_at = $4, capacity = $5, price_cents = $6
+       WHERE id = $1`,
+      [eventId, input.name, input.venue, input.startsAt, input.capacity, input.priceCents],
+    )
+    return null
+  })
+}
+
 // devolve o motivo da recusa, ou null se publicou
 export function publishEvent(pool: pg.Pool, eventId: string): Promise<string | null> {
   return withTransaction(pool, async (tx) => {
