@@ -1,3 +1,4 @@
+import { maxHeaderSize } from 'node:http'
 import cookie from '@fastify/cookie'
 import formbody from '@fastify/formbody'
 import Fastify, {
@@ -14,8 +15,8 @@ import { rejectForeignOrigin, type User } from './auth/guards.ts'
 import { authRoutes } from './auth/routes.ts'
 import { loadUser } from './auth/session.ts'
 import type { Config } from './config.ts'
+import { eventRoutes } from './events/routes.ts'
 import { type NavLink, sendBadRequest, sendError, sendNotFound } from './web/pages.ts'
-import { provisionalRoutes } from './web/provisional.ts'
 
 declare module 'fastify' {
   interface FastifyInstance {
@@ -62,7 +63,11 @@ export async function buildApp(
   config: Config,
   options: { logger?: boolean } = {},
 ): Promise<FastifyInstance> {
-  const app = Fastify({ ...options, frameworkErrors: sendFrameworkError })
+  const app = Fastify({
+    ...options,
+    frameworkErrors: sendFrameworkError,
+    routerOptions: { maxParamLength: maxHeaderSize },
+  })
   const db = createPool(config.databaseUrl)
   db.on('error', (error) => app.log.error(error))
   app.addHook('onClose', () => db.end())
@@ -77,8 +82,9 @@ export async function buildApp(
 
   app.register(async (web) => {
     await setupWeb(web)
+    web.decorateRequest('event', null)
     web.register(authRoutes)
-    web.register(provisionalRoutes)
+    web.register(eventRoutes)
   })
 
   return app
