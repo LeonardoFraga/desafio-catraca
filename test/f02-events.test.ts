@@ -161,7 +161,12 @@ test('F02-AC1: o evento nasce rascunho do organizador logado e abre na gestão',
     Local: 'Bar do Zé',
     Lotação: '5',
     Preço: 'R$ 100,00',
+    Confirmados: '0',
+    Pendentes: '0',
+    'Check-ins': '0',
     'Vagas disponíveis': '5',
+    Receita: 'R$ 0,00',
+    Estornados: '0',
   })
 
   const list = await open('/organizador', organizerA)
