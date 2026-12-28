@@ -494,3 +494,35 @@ test('o log traz o erro inesperado, mas nenhum trecho do cartão', async () => {
   const texts = lines.map(({ time: _, responseTime: __, ...line }) => JSON.stringify(line))
   assert.doesNotMatch(texts.join('\n'), /49297777|77778888|88886666|not valid JSON/)
 })
+
+function buyOverHttp(eventId: string) {
+  return fetch(`${t.url}/api/partner/events/${eventId}/purchases`, {
+    method: 'POST',
+    headers: { ...json, 'x-api-key': KEY },
+    body: purchaseBody,
+  })
+}
+
+async function assertRace(attempt: (eventId: string, index: number) => Promise<Response>) {
+  for (let round = 1; round <= 10; round++) {
+    const eventId = await newEvent({ capacity: 5 })
+    const responses = await Promise.all(Array.from({ length: 30 }, (_, index) => attempt(eventId, index)))
+    const count = (...statuses: number[]) =>
+      responses.filter(({ status }) => statuses.includes(status)).length
+    const { rows } = await t.db.query('SELECT id FROM tickets WHERE event_id = $1', [eventId])
+    assert.deepEqual(
+      { accepted: count(202, 303), soldOut: count(409), tickets: rows.length },
+      { accepted: 5, soldOut: 25, tickets: 5 },
+      `evento ${round}`,
+    )
+  }
+}
+
+test('corrida: 30 compras simultâneas pela API em lotação 5', () => assertRace(buyOverHttp))
+
+test('corrida: 30 compras divididas entre vitrine e API em lotação 5', () =>
+  assertRace((eventId, index) =>
+    index % 2 === 0
+      ? buyOverHttp(eventId)
+      : submit(`/eventos/${eventId}/comprar`, participant, { cardNumber: APPROVED }),
+  ))
