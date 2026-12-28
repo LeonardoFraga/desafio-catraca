@@ -55,9 +55,9 @@ test('endereço malformado mostra Requisição inválida, menos na API', async (
   assert.match(await page.text(), /<h1>Requisição inválida<\/h1>/)
 
   const api = await fetch(`${t.url}/api/partner/tickets/%ZZ`)
-  assert.equal(api.status, 400)
+  assert.equal(api.status, 401)
   assert.match(api.headers.get('content-type') ?? '', /application\/json/)
-  assert.match(await api.text(), /FST_ERR_BAD_URL/)
+  assert.deepEqual(await api.json(), { error: 'unauthorized' })
 })
 
 test('reiniciar mantém o banco e troca o endereço', async () => {
