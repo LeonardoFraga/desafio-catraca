@@ -1,14 +1,35 @@
 import type { FastifyError, FastifyInstance } from 'fastify'
+import type { Db } from '../../db/pool.ts'
 import { parseEmail } from '../auth/email.ts'
 import { listEventsOnSale } from '../events/events.ts'
 import { toLocalInput } from '../events/format.ts'
 import { parseCard } from '../gateway/card.ts'
 import { purchaseTicket } from '../purchases/purchase.ts'
+import type { TicketStatus } from '../purchases/tickets.ts'
 import { requireApiKey } from './auth.ts'
 
 interface PurchaseRoute {
   Params: { eventId: string }
   Body: { buyerEmail?: unknown; cardNumber?: unknown } | null | undefined
+}
+
+interface TicketView {
+  ticketId: string
+  code: string
+  eventId: string
+  status: TicketStatus
+  checkedIn: boolean
+}
+
+async function findTicket(db: Db, ticketId: string): Promise<TicketView | undefined> {
+  if (ticketId.includes('\0')) return undefined
+  const { rows } = await db.query<TicketView>(
+    `SELECT id AS "ticketId", code, event_id AS "eventId", status,
+            checked_in_at IS NOT NULL AS "checkedIn"
+     FROM tickets WHERE id = $1`,
+    [ticketId],
+  )
+  return rows[0]
 }
 
 export async function partnerRoutes(app: FastifyInstance): Promise<void> {
@@ -55,5 +76,10 @@ export async function partnerRoutes(app: FastifyInstance): Promise<void> {
           .code(202)
           .send({ ticketId: result.ticketId, code: result.code, status: 'pending' })
     }
+  })
+
+  app.get<{ Params: { ticketId: string } }>('/tickets/:ticketId', async (request, reply) => {
+    const ticket = await findTicket(app.db, request.params.ticketId)
+    return ticket ?? reply.code(404).send({ error: 'ticket_not_found' })
   })
 }

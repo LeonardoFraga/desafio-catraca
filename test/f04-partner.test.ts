@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { randomBytes } from 'node:crypto'
 import { request as httpRequest } from 'node:http'
 import { after, before, test } from 'node:test'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { createEvent } from '../src/events/events.ts'
 import { escapeMalformedPath } from '../src/partner/url.ts'
 import { startTestApp, type TestApp } from './helpers.ts'
@@ -99,6 +100,24 @@ async function countTickets() {
 const invalid = { status: 422, body: { error: 'invalid_request' } }
 const unavailable = { status: 404, body: { error: 'event_not_available' } }
 const soldOut = { status: 409, body: { error: 'sold_out' } }
+async function until(condition: () => Promise<boolean> | boolean, what: string) {
+  const deadline = performance.now() + 20_000
+  while (!(await condition())) {
+    if (performance.now() > deadline) assert.fail(`não aconteceu a tempo: ${what}`)
+    await sleep(25)
+  }
+}
+
+async function answerFromGateway(ticketId: string) {
+  await t.db.query(
+    'UPDATE gateway_charges SET respond_at = clock_timestamp() WHERE ticket_id = $1',
+    [ticketId],
+  )
+  const status = async () => (await call('GET', `/tickets/${ticketId}`)).body.status
+  await until(async () => (await status()) !== 'pending', `resposta de ${ticketId}`)
+  return status()
+}
+
 const notFound = { status: 404, body: { error: 'not_found' } }
 
 function overHttp(method: string, path: string, headers: Record<string, string | string[]>, payload = '') {
@@ -348,4 +367,66 @@ test('F04-AC12: compra com o e-mail de um participante não aparece para ele', a
   const { body } = await t.app.inject({ url: '/meus-ingressos', headers: { cookie: participant } })
   assert.match(body, /Pela vitrine/)
   assert.doesNotMatch(body, /Só pela API/)
+})
+
+test('F04-AC3: a consulta vale para a API e a vitrine e acompanha o gateway', async () => {
+  const eventId = await newEvent()
+  const { body: sold } = await buy(eventId)
+  await submit(`/eventos/${eventId}/comprar`, participant, { cardNumber: APPROVED })
+  const { rows } = await t.db.query(
+    'SELECT id AS "ticketId", code FROM tickets WHERE event_id = $1 AND buyer_id IS NOT NULL',
+    [eventId],
+  )
+  for (const { ticketId, code } of [sold, rows[0]]) {
+    const ticket = { ticketId, code, eventId, status: 'pending', checkedIn: false }
+    const path = `/tickets/${ticketId}`
+    assert.deepEqual(await call('GET', path), { status: 200, body: ticket })
+    assert.equal(await answerFromGateway(ticketId), 'confirmed')
+    assert.deepEqual(await call('GET', path), { status: 200, body: { ...ticket, status: 'confirmed' } })
+  }
+})
+
+test('a consulta mostra os cinco status, com checkedIn à parte', async () => {
+  const eventId = await newEvent({ status: 'cancelled' })
+  for (const status of ['pending', 'confirmed', 'declined', 'cancelled', 'refunded']) {
+    const ticket = { ...(await insertTicket(eventId, status)), eventId, status }
+    const path = `/tickets/${ticket.ticketId}`
+    assert.deepEqual((await call('GET', path)).body, { ...ticket, checkedIn: false })
+    await t.db.query('UPDATE tickets SET checked_in_at = now() WHERE id = $1', [ticket.ticketId])
+    assert.deepEqual((await call('GET', path)).body, { ...ticket, checkedIn: true })
+  }
+})
+
+test('F04-AC9: ingresso inexistente dá ticket_not_found', async () => {
+  const eventId = await newEvent()
+  const { ticketId } = await insertTicket(eventId, 'pending')
+  for (const id of ['tkt_nada', eventId, 'x'.repeat(12000), '%00', `${ticketId}%00`, '%ZZ', '%FF', 'a%2Fb']) {
+    const expected = { status: 404, body: { error: 'ticket_not_found' } }
+    assert.deepEqual(await call('GET', `/tickets/${id}`), expected, id.slice(0, 40))
+  }
+})
+
+test('F04-AC11 e X08: a vaga pendente na API fecha os dois canais, e a recusa a libera', async () => {
+  const eventId = await newEvent({ capacity: 1 })
+  const buyOnSite = () =>
+    submit(`/eventos/${eventId}/comprar`, participant, { cardNumber: '4000000000000002' })
+
+  const { body: sold } = await buy(eventId, { cardNumber: '4000000000000004' })
+  assert.equal((await listed(eventId)).availableSeats, 0)
+  assert.deepEqual(await buy(eventId), soldOut)
+  const refused = await buyOnSite()
+  assert.equal(refused.status, 409)
+  assert.match(await refused.text(), /<h1>Ingressos esgotados<\/h1>/)
+
+  assert.equal(await answerFromGateway(sold.ticketId), 'declined')
+  assert.equal((await listed(eventId)).availableSeats, 1)
+  assert.equal((await buyOnSite()).status, 303)
+  assert.deepEqual(await buy(eventId), soldOut)
+
+  const { rows } = await t.db.query(
+    "SELECT id FROM tickets WHERE event_id = $1 AND status = 'pending'",
+    [eventId],
+  )
+  assert.equal(await answerFromGateway(rows[0].id), 'declined')
+  assert.equal((await buy(eventId)).status, 202)
 })
