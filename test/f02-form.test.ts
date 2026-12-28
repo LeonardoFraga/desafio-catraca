@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { afterEach, test } from 'node:test'
+import { test } from 'node:test'
 import { eventForm, parseEvent, readEventForm, toTypedEvent } from '../src/events/form.ts'
 import {
   formatDateTime,
@@ -17,12 +17,6 @@ const typed = {
   price: '100,00',
 }
 const errorOf = (changes: Partial<typeof typed>) => parseEvent({ ...typed, ...changes }).error
-
-const originalTimeZone = process.env.TZ
-afterEach(() => {
-  if (originalTimeZone === undefined) delete process.env.TZ
-  else process.env.TZ = originalTimeZone
-})
 
 test('F02-AC1: cada forma aceita de preço vira o valor certo em centavos', () => {
   for (const [text, cents] of [

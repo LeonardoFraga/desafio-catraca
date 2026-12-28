@@ -410,7 +410,7 @@ async function waitForLock() {
   assert.fail('a requisição não esperou pela trava')
 }
 
-async function sendWhileLocked(id: string, url: string, fields: object, change: string) {
+async function sendWhileLocked(id: string, url: string, fields: Record<string, string>, change: string) {
   const { pending } = await withTransaction(t.db, async (tx) => {
     await tx.query('SELECT 1 FROM events WHERE id = $1 FOR UPDATE', [id])
     await tx.query(change, [id])
@@ -418,7 +418,7 @@ async function sendWhileLocked(id: string, url: string, fields: object, change: 
       method: 'POST',
       redirect: 'manual',
       headers: { cookie: organizerA },
-      body: new URLSearchParams({ ...fields }),
+      body: new URLSearchParams(fields),
     })
     await waitForLock()
     return { pending }

@@ -1,5 +1,6 @@
 import { formField } from '../web/forms.ts'
 import { html, type Html } from '../web/html.ts'
+import type { EventInput } from './events.ts'
 import { formatAmount, formatReais, parseLocalInput, parseReais, toLocalInput } from './format.ts'
 
 export interface TypedEvent {
@@ -8,14 +9,6 @@ export interface TypedEvent {
   venue: string
   capacity: string
   price: string
-}
-
-export interface EventInput {
-  name: string
-  startsAt: Date
-  venue: string
-  capacity: number
-  priceCents: number
 }
 
 const MAX_INTEGER = 2_147_483_647

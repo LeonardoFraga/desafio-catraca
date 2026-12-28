@@ -1,6 +1,5 @@
 import type pg from 'pg'
 import { type Db, newId, withTransaction } from '../../db/pool.ts'
-import type { EventInput } from './form.ts'
 
 export type EventStatus = 'draft' | 'published' | 'cancelled'
 
@@ -14,6 +13,8 @@ export interface Event {
   priceCents: number
   status: EventStatus
 }
+
+export type EventInput = Pick<Event, 'name' | 'startsAt' | 'venue' | 'capacity' | 'priceCents'>
 
 export interface EventWithSeats extends Event {
   availableSeats: number
@@ -99,7 +100,6 @@ export async function createEvent(db: Db, organizerId: number, input: EventInput
   return id
 }
 
-// devolve o motivo da recusa, ou null se salvou
 export function updateEvent(
   pool: pg.Pool,
   eventId: string,
@@ -123,14 +123,16 @@ export function updateEvent(
   })
 }
 
-// devolve o motivo da recusa, ou null se publicou
 export function publishEvent(pool: pg.Pool, eventId: string): Promise<string | null> {
   return withTransaction(pool, async (tx) => {
     const event = await lockEvent(tx, eventId)
     if (event?.status === 'cancelled') {
       return 'Este evento foi cancelado e não pode ser publicado.'
     }
-    await tx.query("UPDATE events SET status = 'published' WHERE id = $1", [eventId])
+    await tx.query(
+      "UPDATE events SET status = 'published' WHERE id = $1 AND status = 'draft'",
+      [eventId],
+    )
     return null
   })
 }
