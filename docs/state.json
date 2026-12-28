@@ -21,8 +21,8 @@
       "name": "Compra e gateway",
       "wave": 3,
       "folder": "docs/features/F03-compra-e-gateway/",
-      "status": "in_progress",
-      "latestReport": null
+      "status": "done",
+      "latestReport": "docs/features/F03-compra-e-gateway/reports/r1.md"
     },
     {
       "id": "F04",
