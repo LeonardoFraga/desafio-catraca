@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
+import { once } from 'node:events'
 import { request as httpRequest } from 'node:http'
 import { after, before, test } from 'node:test'
 import { setTimeout as sleep } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
+import { createPool } from '../db/pool.ts'
 import { createEvent } from '../src/events/events.ts'
 import { escapeMalformedPath } from '../src/partner/url.ts'
-import { startTestApp, type TestApp } from './helpers.ts'
+import { createTestDatabase, startTestApp, type TestApp } from './helpers.ts'
 
 const KEY = 'chave-dos-testes'
 const APPROVED = '4000000000000001'
@@ -429,4 +433,64 @@ test('F04-AC11 e X08: a vaga pendente na API fecha os dois canais, e a recusa a 
   )
   assert.equal(await answerFromGateway(rows[0].id), 'declined')
   assert.equal((await buy(eventId)).status, 202)
+})
+
+test('erro inesperado dá 500 sem detalhe nas três rotas', async () => {
+  const eventId = await newEvent()
+  await t.db.query('ALTER TABLE tickets RENAME TO tickets_fora')
+  try {
+    const failure = { status: 500, body: { error: 'internal_error' } }
+    assert.deepEqual(await call('GET', '/events'), failure)
+    assert.deepEqual(await call('GET', '/tickets/tkt_nada'), failure)
+    assert.deepEqual(await buy(eventId), failure)
+  } finally {
+    await t.db.query('ALTER TABLE tickets_fora RENAME TO tickets')
+  }
+})
+
+test('o log traz o erro inesperado, mas nenhum trecho do cartão', async () => {
+  const database = await createTestDatabase()
+  const server = spawn(process.execPath, [fileURLToPath(new URL('../src/server.ts', import.meta.url))], {
+    env: { ...process.env, DATABASE_URL: database.databaseUrl, PARTNER_API_KEY: KEY },
+  })
+  const exited = once(server, 'exit')
+  let output = ''
+  for (const stream of [server.stdout, server.stderr]) {
+    stream.setEncoding('utf8').on('data', (chunk) => (output += chunk))
+  }
+  const api = 'http://127.0.0.1:3000/api/partner'
+  const headers = { ...json, 'x-api-key': KEY }
+  try {
+    await until(() => {
+      assert.equal(server.exitCode, null, output)
+      return output.includes('Server listening')
+    }, 'subida do servidor')
+
+    const bodies = ['x4929777788886666', '{"cardNumber":x4929777788886666}', '{"cardNumber":"4929777788886666"']
+    for (const [method, path] of [
+      ['POST', '/events/evt_nada/purchases'],
+      ['DELETE', '/tickets/tkt_nada'],
+    ] as const) {
+      for (const body of bodies) {
+        const response = await fetch(`${api}${path}`, { method, headers, body })
+        assert.equal(response.status, method === 'POST' ? 422 : 404)
+        assert.doesNotMatch(await response.text(), /\d/)
+      }
+    }
+
+    const db = createPool(database.databaseUrl)
+    await db.query('ALTER TABLE tickets RENAME TO tickets_fora')
+    await db.end()
+    assert.equal((await fetch(`${api}/tickets/tkt_nada`, { headers })).status, 500)
+  } finally {
+    server.kill()
+    await exited
+    await database.drop()
+  }
+
+  const lines = output.trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(lines.filter(({ res }) => res?.statusCode === 422).length, 3)
+  assert.ok(lines.some(({ reqId, err }) => reqId && /tickets.* does not exist/.test(err?.message)))
+  const texts = lines.map(({ time: _, responseTime: __, ...line }) => JSON.stringify(line))
+  assert.doesNotMatch(texts.join('\n'), /49297777|77778888|88886666|not valid JSON/)
 })
