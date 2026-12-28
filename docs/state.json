@@ -5,15 +5,15 @@
       "name": "Base e contas",
       "wave": 1,
       "folder": "docs/features/F01-base-e-contas/",
-      "status": "pending",
-      "latestReport": null
+      "status": "done",
+      "latestReport": "docs/features/F01-base-e-contas/reports/r1.md"
     },
     {
       "id": "F02",
       "name": "Eventos e vitrine",
       "wave": 2,
       "folder": "docs/features/F02-eventos-e-vitrine/",
-      "status": "pending",
+      "status": "in_progress",
       "latestReport": null
     },
     {

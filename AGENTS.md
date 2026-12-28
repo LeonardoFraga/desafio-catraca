@@ -20,8 +20,6 @@ Dependências permitidas:
 
 ## Comandos
 
-**Estes comandos são entregues pela F01. Enquanto `docs/state.json` mostrar a F01 como `pending`, eles ainda não existem na `main`.** O que segue é o comportamento que a F01 precisa entregar.
-
 | Ação | Comando | O que faz |
 |---|---|---|
 | Subir | `npm run up` | Constrói e sobe aplicação e banco, aplica migrações e seed, e só termina com tudo pronto |
@@ -57,7 +55,7 @@ As pastas de código surgem com as features.
 
 | Dono | Pastas e arquivos |
 |---|---|
-| F01 | `compose.yml`, `Dockerfile`, `package.json`, `scripts/`, `db/`, `src/app.ts`, `src/config.ts`, `src/auth/`, `src/web/`, criação do `README.md` |
+| F01 | `compose.yml`, `Dockerfile`, `package.json`, `scripts/`, `db/`, `src/app.ts`, `src/server.ts`, `src/config.ts`, `src/auth/`, `src/web/`, `tsconfig.json`, `package-lock.json`, `.dockerignore`, `test/helpers.ts`, criação do `README.md` |
 | F02 | `src/events/` |
 | F03 | `src/purchases/`, `src/gateway/` |
 | F04 | `src/partner/` |
@@ -68,7 +66,7 @@ As pastas de código surgem com as features.
 
 - O orquestrador é o agente que coordena as features, faz os merges e atualiza o estado.
 - O esquema do banco nasce completo na F01. As features paralelas, F04 e F05, não criam migração.
-- Exceção prevista: F02, F03 e F06 podem registrar as próprias rotas em `src/app.ts` e ligar os próprios módulos às páginas de `src/events/`. Só a ligação, nada além dela.
+- Exceção prevista: F02, F03 e F06 podem registrar as próprias rotas em `src/app.ts` e ligar os próprios módulos às páginas de `src/events/`. Só a ligação, nada além dela. Fazem parte da ligação: a F02 apagar `src/web/provisional.ts`, a F03 incluir "Meus ingressos" no menu e a F06 trocar o resumo de vagas da gestão pelo painel.
 - Exceção prevista: a F03 deixa encaixes vazios e já registrados em `src/partner/` e `src/cancellation/`. F04 e F05 os preenchem sem tocar em arquivo comum.
 
 ## Processo por feature
@@ -120,6 +118,6 @@ Depois de um merge, a feature integrada passa a `done` e as que começam em segu
 | Estado | `docs/state.json` | Existe |
 | Spec, plano e contrato | `docs/features/FNN-nome/spec.md`, `plan.md` e `contract.md` | Criados no início de cada feature |
 | Relatórios | `docs/features/FNN-nome/reports/rN.md` | Criados a cada avaliação |
-| README | `README.md` | Será criado pela F01, com como rodar, endereços, credenciais e chave de parceiro |
+| README | `README.md` | Existe: como rodar, endereços, credenciais e chave de parceiro |
 
 O nome exato da pasta de cada feature está em `docs/state.json`.
