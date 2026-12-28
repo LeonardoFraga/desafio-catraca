@@ -16,6 +16,7 @@ import { authRoutes } from './auth/routes.ts'
 import { loadUser } from './auth/session.ts'
 import type { Config } from './config.ts'
 import { eventRoutes } from './events/routes.ts'
+import { gatewayWorker } from './gateway/worker.ts'
 import { type NavLink, sendBadRequest, sendError, sendNotFound } from './web/pages.ts'
 
 declare module 'fastify' {
@@ -86,6 +87,7 @@ export async function buildApp(
     web.register(authRoutes)
     web.register(eventRoutes)
   })
+  app.register(gatewayWorker)
 
   return app
 }
