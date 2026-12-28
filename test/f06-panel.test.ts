@@ -13,11 +13,13 @@ const MAX_PRICE_CENTS = 2_147_483_647
 
 let t: TestApp
 let organizerId: number
+let organizer: string
 
 before(async () => {
   t = await startTestApp({ gatewayFastMs: [HOUR_MS, HOUR_MS], gatewaySlowMs: [HOUR_MS, HOUR_MS] })
   const { rows } = await t.db.query("SELECT id FROM users WHERE email = 'org.a@catraca.test'")
   organizerId = rows[0].id
+  organizer = await t.login('org.a@catraca.test', 'organizador-a')
 })
 
 after(() => t.close())
@@ -143,4 +145,38 @@ test('F06-AC10: cancelado, o evento só mostra os estornados', async () => {
   await addTickets(eventId, 1, { status: 'declined' })
   assert.equal(await cancelEvent(t.db, eventId), null)
   assert.deepEqual(await readPanel(t.db, eventId), { ...empty, availableSeats: 0, refunded: 3 })
+})
+
+test('F06-AC7, AC9 e AC10: a gestão mostra os seis rótulos, uma vez cada, em toda situação', async () => {
+  const labels = [
+    'Confirmados',
+    'Pendentes',
+    'Check-ins',
+    'Vagas disponíveis',
+    'Receita',
+    'Estornados',
+  ]
+  const panelOf = async (eventId: string) => {
+    const url = `/organizador/eventos/${eventId}`
+    const { body } = await t.app.inject({ url, headers: { cookie: organizer } })
+    for (const label of labels) {
+      assert.equal(body.split(`<dt>${label}</dt>`).length - 1, 1, label)
+    }
+    const block = /<h2>Painel<\/h2>\n<dl>([^]*?)<\/dl>/.exec(body)?.[1] ?? ''
+    const rows = [...block.matchAll(/<dt>(.*)<\/dt><dd>(.*)<\/dd>/g)]
+    assert.deepEqual(rows.map(([, label]) => label), labels)
+    return rows.map(([, , value]) => value)
+  }
+
+  assert.deepEqual(await panelOf(await newEvent('draft')), ['0', '0', '0', '20', 'R$ 0,00', '0'])
+
+  const eventId = await newEvent()
+  await addTickets(eventId, 1, { status: 'confirmed' })
+  await addTickets(eventId, 1, { status: 'confirmed', checkedIn: true })
+  await addTickets(eventId, 1, { status: 'confirmed', priceCents: 15000 })
+  await addTickets(eventId, 2, { status: 'pending' })
+  assert.deepEqual(await panelOf(eventId), ['3', '2', '1', '15', 'R$ 350,00', '0'])
+
+  await cancelEvent(t.db, eventId)
+  assert.deepEqual(await panelOf(eventId), ['0', '0', '0', '0', 'R$ 0,00', '3'])
 })
